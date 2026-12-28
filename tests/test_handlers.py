@@ -18,7 +18,7 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
         store.update(
             {
                 "active_provider": "gemini",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.8-flash",
                 "api_key": "AIzaHANDLERKEY123456",
             }
         )
@@ -31,7 +31,7 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
                         {
                             "models": [
                                 {
-                                    "name": "models/gemini-2.5-flash",
+                                    "name": "models/gemini-3.8-flash",
                                     "supportedGenerationMethods": ["generateContent"],
                                 }
                             ]
@@ -170,7 +170,7 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
             headers=self._xsrf_headers(),
         )
         assert models_resp.code == 200
-        assert json.loads(models_resp.body)["models"] == ["gemini-2.5-flash"]
+        assert json.loads(models_resp.body)["models"] == ["gemini-3.8-flash"]
 
     def test_invalid_mode_returns_400(self) -> None:
         chat = self.fetch(

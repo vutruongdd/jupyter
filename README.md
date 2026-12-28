@@ -18,7 +18,7 @@ Phiên bản **Jupyter Notebook 7 thật** (giống **99–100%** giao diện g�
    - `JUPYTER_PASSWORD` = mật khẩu đăng nhập notebook của bạn *(bắt buộc)*
    - `GEMINI_API_KEY` = API key miễn phí từ [Google AI Studio](https://aistudio.google.com/apikey) *(tùy chọn — cũng có thể nhập sau trong nút ⚙ trên web)*
    - `AI_PROVIDER` = `gemini`
-   - `AI_MODEL` = `gemini-2.5-flash`
+   - `AI_MODEL` = `gemini-3.8-flash` *(hoặc `gemini-3.1-pro-preview`)*
 6. Bấm **Deploy Web Service**. Chờ ~3–5 phút build xong là bạn có link cố định dạng:
    ```
    https://jupyter-ai-notebook-xxxx.onrender.com

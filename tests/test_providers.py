@@ -51,7 +51,7 @@ def test_gemini_adapter_uses_header_not_query_param() -> None:
 
     profile = ProviderProfile(
         base_url="https://generativelanguage.googleapis.com/v1beta",
-        model="gemini-2.5-flash",
+        model="gemini-3.8-flash",
         session_api_key="AIzaSECRET123456",
     )
     result = asyncio.run(
@@ -60,7 +60,7 @@ def test_gemini_adapter_uses_header_not_query_param() -> None:
     assert "AIzaSECRET123456" not in captured["url"]
     assert captured["headers"]["x-goog-api-key"] == "AIzaSECRET123456"
     assert result["suggested_code"] == "print(42)"
-    assert result["model"] == "gemini-2.5-flash"
+    assert result["model"] == "gemini-3.8-flash"
 
 
 def test_openai_compatible_local_ollama_allows_no_api_key() -> None:

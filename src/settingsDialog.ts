@@ -19,6 +19,7 @@ class SettingsFormWidget extends Widget {
   private _providerSelect!: HTMLSelectElement;
   private _langSelect!: HTMLSelectElement;
   private _presetRow!: HTMLDivElement;
+  private _modelChipsRow!: HTMLDivElement;
   private _baseUrlInput!: HTMLInputElement;
   private _modelInput!: HTMLInputElement;
   private _modelList!: HTMLDataListElement;
@@ -72,21 +73,27 @@ class SettingsFormWidget extends Widget {
     // Preset chips (shown for OpenAI-compatible)
     this._presetRow = document.createElement('div');
     this._presetRow.className = 'jain-row';
+    this._presetRow.style.flexWrap = 'wrap';
     const presets = [
       {
-        label: 'Ollama Local',
-        url: 'http://localhost:11434/v1',
-        model: 'qwen2.5-coder:7b'
+        label: 'OpenRouter (Claude/GPT)',
+        url: 'https://openrouter.ai/api/v1',
+        model: 'anthropic/claude-opus-5.6'
       },
       {
         label: 'OpenAI',
         url: 'https://api.openai.com/v1',
-        model: 'gpt-4o-mini'
+        model: 'gpt-4o'
       },
       {
         label: 'Groq',
         url: 'https://api.groq.com/openai/v1',
         model: 'llama-3.3-70b-versatile'
+      },
+      {
+        label: 'Ollama Local',
+        url: 'http://localhost:11434/v1',
+        model: 'qwen2.5-coder:7b'
       }
     ];
     for (const preset of presets) {
@@ -134,7 +141,10 @@ class SettingsFormWidget extends Widget {
       await this._handleLoadModels(loadModelsBtn);
     });
     modelRow.append(this._modelInput, loadModelsBtn, this._modelList);
-    modelField.append(modelLabel, modelRow);
+    this._modelChipsRow = document.createElement('div');
+    this._modelChipsRow.className = 'jain-row';
+    this._modelChipsRow.style.flexWrap = 'wrap';
+    modelField.append(modelLabel, modelRow, this._modelChipsRow);
     root.appendChild(modelField);
 
     // API Key
@@ -221,6 +231,35 @@ class SettingsFormWidget extends Widget {
       this._selectedProvider === 'openai_compatible' ? 'flex' : 'none';
     this._baseUrlInput.value = profile.base_url;
     this._modelInput.value = profile.model;
+
+    // Populate 1-click chips for strongest coding models per provider
+    this._modelChipsRow.innerHTML = '';
+    const quickModels =
+      this._selectedProvider === 'gemini'
+        ? [
+            { label: '⚡ gemini-3.8-flash', id: 'gemini-3.8-flash' },
+            { label: '🧠 gemini-3.1-pro-preview', id: 'gemini-3.1-pro-preview' }
+          ]
+        : [
+            { label: 'Claude Opus 5.6', id: 'anthropic/claude-opus-5.6' },
+            { label: 'Claude Opus Latest', id: '~anthropic/claude-opus-latest' },
+            { label: 'DeepSeek V4.1 Flash', id: 'deepseek/deepseek-v4.1-flash' },
+            { label: 'Gemini 3.1 Pro', id: 'google/gemini-3.1-pro-preview' }
+          ];
+    for (const m of quickModels) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'jain-chip';
+      chip.textContent = m.label;
+      chip.title = m.id;
+      chip.addEventListener('click', () => {
+        this._modelInput.value = m.id;
+        if (this._selectedProvider === 'openai_compatible') {
+          this._baseUrlInput.value = 'https://openrouter.ai/api/v1';
+        }
+      });
+      this._modelChipsRow.appendChild(chip);
+    }
 
     if (profile.has_api_key) {
       const src =
