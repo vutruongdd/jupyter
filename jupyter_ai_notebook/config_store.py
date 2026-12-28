@@ -21,9 +21,10 @@ from urllib.parse import urlsplit
 
 SUPPORTED_PROVIDERS = ("gemini", "openai_compatible")
 SUPPORTED_LANGUAGES = ("vi", "en")
+SUPPORTED_SPEED_MODES = ("fast", "balanced", "deep")
 
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 DEFAULT_OPENAI_COMPAT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_OPENAI_COMPAT_MODEL = "qwen2.5-coder:7b"
@@ -87,6 +88,7 @@ class ConfigStore:
     settings_path: Path = field(default_factory=lambda: DEFAULT_SETTINGS_PATH)
     active_provider: str = "gemini"
     language: str = "vi"
+    speed_mode: str = "fast"
     persist: bool = False
     profiles: dict[str, ProviderProfile] = field(init=False)
 
@@ -122,6 +124,9 @@ class ConfigStore:
         lang = data.get("language")
         if lang in SUPPORTED_LANGUAGES:
             self.language = lang
+        speed = data.get("speed_mode")
+        if speed in SUPPORTED_SPEED_MODES:
+            self.speed_mode = speed
 
         raw_profiles = data.get("profiles")
         if isinstance(raw_profiles, dict):
@@ -168,6 +173,7 @@ class ConfigStore:
         payload = {
             "active_provider": self.active_provider,
             "language": self.language,
+            "speed_mode": self.speed_mode,
             "profiles": {
                 name: {
                     "base_url": profile.base_url,
@@ -207,6 +213,12 @@ class ConfigStore:
             if language not in SUPPORTED_LANGUAGES:
                 raise ValueError(f"Unsupported language: {language}")
             self.language = language
+
+        if "speed_mode" in payload:
+            speed = str(payload["speed_mode"]).strip().lower()
+            if speed not in SUPPORTED_SPEED_MODES:
+                raise ValueError(f"Unsupported speed_mode: {speed}")
+            self.speed_mode = speed
 
         if "persist" in payload:
             self.persist = bool(payload["persist"])
@@ -272,6 +284,7 @@ class ConfigStore:
         return {
             "active_provider": self.active_provider,
             "language": self.language,
+            "speed_mode": self.speed_mode,
             "persist": self.persist,
             "profiles": {
                 name: profile.to_public_dict() for name, profile in self.profiles.items()

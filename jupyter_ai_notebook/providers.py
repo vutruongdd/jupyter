@@ -20,13 +20,18 @@ _CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)\s*\n(.*?)```", re.DOTALL)
 # Ordered fallback chain for Gemini when the selected model hits 503/429/404/timeout.
 # Prefers strong, fast models verified live on Google's Generative Language API.
 GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
-    "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
     "gemini-flash-lite-latest",
     "gemini-3.8-flash",
 )
 _RETRYABLE_STATUS_CODES = {404, 429, 500, 502, 503, 504, 599}
+_SPEED_TO_THINKING_LEVEL = {
+    "fast": "minimal",
+    "balanced": "low",
+    "deep": "high",
+}
 
 
 class ProviderError(Exception):
@@ -167,6 +172,7 @@ async def call_gemini(
     http_fetch: HttpFetch = default_http_fetch,
     model_override: str | None = None,
     timeout: float = 30.0,
+    speed_mode: str = "fast",
 ) -> str:
     api_key, _ = profile.effective_api_key()
     if not api_key:
@@ -184,10 +190,15 @@ async def call_gemini(
         contents.append({"role": role, "parts": [{"text": turn["content"]}]})
     contents.append({"role": "user", "parts": [{"text": user_prompt}]})
 
+    thinking_level = _SPEED_TO_THINKING_LEVEL.get(speed_mode, "minimal")
+    gen_config: dict[str, Any] = {"temperature": 0.2}
+    if thinking_level:
+        gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
+
     payload: dict[str, Any] = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
-        "generationConfig": {"temperature": 0.2},
+        "generationConfig": gen_config,
     }
     url = f"{profile.base_url}/models/{model_name}:generateContent"
     headers = {
@@ -195,6 +206,17 @@ async def call_gemini(
         "x-goog-api-key": api_key,
     }
     result = await http_fetch(url, "POST", headers, json.dumps(payload), timeout)
+
+    # Some models (e.g., older or Pro variants) reject minimal thinkingLevel with 400.
+    # Retry cleanly without thinkingConfig instead of failing.
+    if (
+        result.status_code == 400
+        and "thinkingConfig" in gen_config
+        and "thinking" in result.body.lower()
+    ):
+        gen_config.pop("thinkingConfig", None)
+        result = await http_fetch(url, "POST", headers, json.dumps(payload), timeout)
+
     if result.status_code != 200:
         raise _friendly_http_error("gemini", result.status_code, result.body, profile.base_url, language)
 
@@ -202,7 +224,7 @@ async def call_gemini(
         data = json.loads(result.body)
         candidates = data.get("candidates") or []
         parts = candidates[0]["content"]["parts"]
-        text = "".join(str(p.get("text") or "") for p in parts).strip()
+        text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought")).strip()
     except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
         raise ProviderError(
             "Phản hồi từ Gemini không đúng định dạng mong đợi."
@@ -289,6 +311,7 @@ async def generate_reply(
     language: str = "vi",
     http_fetch: HttpFetch = default_http_fetch,
     allow_fallback: bool = True,
+    speed_mode: str = "fast",
 ) -> dict[str, str]:
     used_model = profile.model
     fallback_from = ""
@@ -312,7 +335,8 @@ async def generate_reply(
                     language,
                     http_fetch,
                     model_override=candidate,
-                    timeout=30.0 if idx == 0 else 20.0,
+                    timeout=20.0 if idx == 0 else 15.0,
+                    speed_mode=speed_mode,
                 )
                 used_model = candidate
                 if idx > 0:

@@ -142,9 +142,43 @@ def test_gemini_auto_fallback_on_503() -> None:
     )
     assert len(tried) == 2
     assert "gemini-3.8-flash" in tried[0]
-    assert result["model"] == "gemini-3-flash-preview"
+    assert result["model"] == "gemini-3.5-flash-lite"
     assert result["fallback_from"] == "gemini-3.8-flash"
     assert result["reply"] == "Chào bạn!"
+
+
+def test_gemini_thinking_config_fallback_on_400() -> None:
+    calls: list[dict] = []
+
+    async def fake_fetch(url, method, headers, body, timeout):
+        payload = json.loads(body)
+        calls.append(payload)
+        if "thinkingConfig" in payload.get("generationConfig", {}):
+            return HttpResult(
+                status_code=400,
+                body='{"error":{"message":"thinkingConfig not supported"}}',
+            )
+        return HttpResult(
+            status_code=200,
+            body=json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "OK!"}]}}]}
+            ),
+        )
+
+    profile = ProviderProfile(
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model="gemini-3.5-flash-lite",
+        session_api_key="AIzaSECRET123456",
+    )
+    result = asyncio.run(
+        generate_reply(
+            "gemini", profile, "sys", "hi", [], "vi", fake_fetch, speed_mode="fast"
+        )
+    )
+    assert len(calls) == 2
+    assert calls[0]["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "minimal"
+    assert "thinkingConfig" not in calls[1]["generationConfig"]
+    assert result["reply"] == "OK!"
 
 
 def test_list_models_for_openai_compatible() -> None:

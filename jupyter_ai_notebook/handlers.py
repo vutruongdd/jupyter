@@ -139,6 +139,9 @@ class ChatHandler(_BaseAIHandler):
             language = str(body.get("language") or self.store.language).strip().lower()
             if language not in ("vi", "en"):
                 language = self.store.language
+            speed_mode = str(body.get("speed_mode") or self.store.speed_mode).strip().lower()
+            if speed_mode not in ("fast", "balanced", "deep"):
+                speed_mode = self.store.speed_mode
 
             provider, profile = self.store.get_active_profile()
             system_prompt = build_system_prompt(mode, language)
@@ -151,6 +154,7 @@ class ChatHandler(_BaseAIHandler):
                 history=history,
                 language=language,
                 http_fetch=self.http_fetch,
+                speed_mode=speed_mode,
             )
         except ValueError as exc:
             self._write_error_json(400, str(exc))

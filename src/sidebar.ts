@@ -1,6 +1,7 @@
 import {
   AIMode,
   AISettingsPublic,
+  AISpeedMode,
   ChatTurn,
   ContextScope,
   NotebookContext,
@@ -31,6 +32,7 @@ export class AISidebar {
   private _isOpen = false;
   private _busy = false;
   private _scope: ContextScope = 'selected';
+  private _speedMode: AISpeedMode = 'fast';
   private _settings: AISettingsPublic | null = null;
   private _history: ChatTurn[] = [];
   private _messages: MessageRecord[] = [];
@@ -38,6 +40,7 @@ export class AISidebar {
 
   private _statusBadge!: HTMLSpanElement;
   private _scopeSelect!: HTMLSelectElement;
+  private _speedSelect!: HTMLSelectElement;
   private _messagesEl!: HTMLDivElement;
   private _textarea!: HTMLTextAreaElement;
   private _sendBtn!: HTMLButtonElement;
@@ -63,6 +66,10 @@ export class AISidebar {
 
   setSettings(settings: AISettingsPublic): void {
     this._settings = settings;
+    if (settings.speed_mode) {
+      this._speedMode = settings.speed_mode;
+      this._speedSelect.value = settings.speed_mode;
+    }
     this._updateStatusBadge();
   }
 
@@ -129,19 +136,30 @@ export class AISidebar {
 
     const scopeWrap = document.createElement('div');
     scopeWrap.className = 'jain-row';
-    const scopeLabel = document.createElement('span');
-    scopeLabel.textContent = 'Ngữ cảnh:';
     this._scopeSelect = document.createElement('select');
     this._scopeSelect.className = 'jain-select';
+    this._scopeSelect.title = 'Phạm vi ngữ cảnh gửi kèm cho AI';
     this._scopeSelect.innerHTML = `
       <option value="selected">Cell đang chọn</option>
-      <option value="recent">Cell + 5 cell trước</option>
-      <option value="overview">Toàn bộ notebook</option>
+      <option value="recent">Cell + 5 trước</option>
+      <option value="overview">Cả notebook</option>
     `;
     this._scopeSelect.addEventListener('change', () => {
       this._scope = this._scopeSelect.value as ContextScope;
     });
-    scopeWrap.append(scopeLabel, this._scopeSelect);
+    this._speedSelect = document.createElement('select');
+    this._speedSelect.className = 'jain-select';
+    this._speedSelect.title = 'Tốc độ vs độ suy luận (Gemini)';
+    this._speedSelect.innerHTML = `
+      <option value="fast">⚡ Nhanh</option>
+      <option value="balanced">⚖ Cân bằng</option>
+      <option value="deep">🧠 Sâu</option>
+    `;
+    this._speedSelect.value = this._speedMode;
+    this._speedSelect.addEventListener('change', () => {
+      this._speedMode = this._speedSelect.value as AISpeedMode;
+    });
+    scopeWrap.append(this._scopeSelect, this._speedSelect);
 
     this._statusBadge = document.createElement('span');
     this._statusBadge.className = 'jain-badge';
@@ -288,7 +306,8 @@ export class AISidebar {
         message,
         notebook_context: context,
         history: this._history.slice(-10),
-        language: this._settings?.language
+        language: this._settings?.language,
+        speed_mode: this._speedMode
       });
 
       this._history.push({ role: 'user', content: userText });

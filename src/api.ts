@@ -3,6 +3,7 @@ import { ServerConnection } from '@jupyterlab/services';
 
 export type AIProviderName = 'gemini' | 'openai_compatible';
 export type AILanguage = 'vi' | 'en';
+export type AISpeedMode = 'fast' | 'balanced' | 'deep';
 export type AIMode = 'chat' | 'generate' | 'explain' | 'fix' | 'refactor';
 export type ContextScope = 'selected' | 'recent' | 'overview';
 
@@ -17,6 +18,7 @@ export interface ProviderProfilePublic {
 export interface AISettingsPublic {
   active_provider: AIProviderName;
   language: AILanguage;
+  speed_mode: AISpeedMode;
   persist: boolean;
   profiles: Record<AIProviderName, ProviderProfilePublic>;
 }
@@ -24,6 +26,7 @@ export interface AISettingsPublic {
 export interface AISettingsUpdate {
   active_provider?: AIProviderName;
   language?: AILanguage;
+  speed_mode?: AISpeedMode;
   persist?: boolean;
   provider?: AIProviderName;
   base_url?: string;
@@ -149,6 +152,7 @@ export function sendChat(payload: {
   notebook_context?: NotebookContext;
   history: ChatTurn[];
   language?: AILanguage;
+  speed_mode?: AISpeedMode;
 }): Promise<ChatResponse> {
   return requestAPI<ChatResponse>('chat', {
     method: 'POST',
