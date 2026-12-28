@@ -27,7 +27,11 @@ RUN pip install --upgrade pip setuptools wheel && \
       matplotlib \
       scipy \
       scikit-learn \
-      seaborn
+      seaborn \
+      plotly \
+      networkx \
+      wordcloud \
+      statsmodels
 
 # Copy Python package + prebuilt labextension (zero Node.js needed in container)
 COPY pyproject.toml README.md ./

@@ -39,6 +39,7 @@ welcome = {
                 "\n",
                 "- Bấm nút **`✨ AI`** trên thanh công cụ (hoặc **`Alt+A`**) để mở trợ lý AI.\n",
                 "- Bấm **`⚙`** trong panel AI để chọn **Gemini**, **OpenAI** hoặc **Ollama** (nếu đã cấu hình Secret thì dùng ngay!).\n",
+                "- **Thư viện cài sẵn:** `numpy`, `pandas`, `matplotlib`, `scipy`, `scikit-learn`, `seaborn`, `plotly`, `networkx`, `wordcloud`, `statsmodels` (không cần chạy `!pip install` trong cell để tránh hết RAM 512 MB trên Render Free).\n",
                 "- **Lưu ý:** Khi xong buổi thực hành trên server miễn phí, nhớ vào **File → Download** để lưu file `.ipynb` về máy / Google Drive."
             ],
         },
