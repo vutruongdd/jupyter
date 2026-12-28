@@ -237,7 +237,10 @@ class SettingsFormWidget extends Widget {
     const quickModels =
       this._selectedProvider === 'gemini'
         ? [
-            { label: '⚡ gemini-3.8-flash', id: 'gemini-3.8-flash' },
+            { label: '✅ gemini-3-flash-preview', id: 'gemini-3-flash-preview' },
+            { label: '⚡ gemini-3.5-flash-lite', id: 'gemini-3.5-flash-lite' },
+            { label: '🚀 gemini-4-hydrogen', id: 'gemini-4-hydrogen' },
+            { label: '🔥 gemini-3.8-flash', id: 'gemini-3.8-flash' },
             { label: '🧠 gemini-3.1-pro-preview', id: 'gemini-3.1-pro-preview' }
           ]
         : [
@@ -261,6 +264,22 @@ class SettingsFormWidget extends Widget {
       this._modelChipsRow.appendChild(chip);
     }
 
+    // Keep provider dropdown labels annotated with key status so users don't switch accidentally
+    const gemOpt = this._providerSelect.querySelector('option[value="gemini"]');
+    const oaiOpt = this._providerSelect.querySelector(
+      'option[value="openai_compatible"]'
+    );
+    if (gemOpt) {
+      gemOpt.textContent = this._state.profiles.gemini.has_api_key
+        ? 'Google Gemini [Đã có key ✓]'
+        : 'Google Gemini [Chưa có key]';
+    }
+    if (oaiOpt) {
+      oaiOpt.textContent = this._state.profiles.openai_compatible.has_api_key
+        ? 'OpenAI-compatible (OpenRouter, OpenAI, Ollama) [Đã có key ✓]'
+        : 'OpenAI-compatible (OpenRouter, OpenAI, Ollama) [Cần nhập key]';
+    }
+
     if (profile.has_api_key) {
       const src =
         profile.api_key_source === 'env'
@@ -270,7 +289,7 @@ class SettingsFormWidget extends Widget {
     } else {
       this._keyStatus.textContent =
         this._selectedProvider === 'openai_compatible'
-          ? 'Chưa có key (Ollama local không cần key).'
+          ? '⚠ Chưa có key cho OpenRouter/OpenAI/Groq (chỉ Ollama local không cần key). Nếu chưa có key riêng, chọn lại Google Gemini!'
           : 'Chưa có Gemini API key.';
     }
   }

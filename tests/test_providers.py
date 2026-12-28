@@ -115,6 +115,38 @@ def test_error_mapping_401_and_ollama_offline() -> None:
     assert "Ollama" in exc_info2.value.message
 
 
+def test_gemini_auto_fallback_on_503() -> None:
+    tried: list[str] = []
+
+    async def fake_fetch(url, method, headers, body, timeout):
+        tried.append(url)
+        if "gemini-3.8-flash" in url:
+            return HttpResult(
+                status_code=503,
+                body='{"error":{"message":"high demand"}}',
+            )
+        return HttpResult(
+            status_code=200,
+            body=json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "Chào bạn!"}]}}]}
+            ),
+        )
+
+    profile = ProviderProfile(
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model="gemini-3.8-flash",
+        session_api_key="AIzaSECRET123456",
+    )
+    result = asyncio.run(
+        generate_reply("gemini", profile, "sys", "alo", [], "vi", fake_fetch)
+    )
+    assert len(tried) == 2
+    assert "gemini-3.8-flash" in tried[0]
+    assert result["model"] == "gemini-3-flash-preview"
+    assert result["fallback_from"] == "gemini-3.8-flash"
+    assert result["reply"] == "Chào bạn!"
+
+
 def test_list_models_for_openai_compatible() -> None:
     async def fake_fetch(url, method, headers, body, timeout):
         return HttpResult(

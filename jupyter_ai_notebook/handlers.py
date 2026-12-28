@@ -78,6 +78,7 @@ class SettingsTestHandler(_BaseAIHandler):
                 history=[],
                 language=self.store.language,
                 http_fetch=self.http_fetch,
+                allow_fallback=False,
             )
         except ValueError as exc:
             self._write_error_json(400, str(exc))

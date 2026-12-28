@@ -57,6 +57,7 @@ export interface ChatResponse {
   suggested_code: string;
   provider: AIProviderName;
   model: string;
+  fallback_from?: string;
 }
 
 export interface TestResponse {

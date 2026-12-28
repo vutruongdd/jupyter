@@ -23,7 +23,7 @@ SUPPORTED_PROVIDERS = ("gemini", "openai_compatible")
 SUPPORTED_LANGUAGES = ("vi", "en")
 
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 
 DEFAULT_OPENAI_COMPAT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_OPENAI_COMPAT_MODEL = "qwen2.5-coder:7b"

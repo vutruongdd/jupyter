@@ -16,7 +16,8 @@ import {
   CellContext,
   ContextScope,
   NotebookContext,
-  getSettings
+  getSettings,
+  updateSettings
 } from './api';
 import { openSettingsDialog } from './settingsDialog';
 import { AISidebar } from './sidebar';
@@ -233,6 +234,11 @@ const plugin: JupyterFrontEndPlugin<void> = {
         },
         openSettings: () => {
           void openSettings();
+        },
+        switchToGemini: async () => {
+          const updated = await updateSettings({ active_provider: 'gemini' });
+          settingsCache = updated;
+          return updated;
         }
       },
       updateToolbarActive

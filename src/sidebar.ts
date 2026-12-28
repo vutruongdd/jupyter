@@ -15,6 +15,7 @@ export interface SidebarCallbacks {
   applyToActiveCell: (code: string) => void;
   insertNewCellBelow: (code: string) => void;
   openSettings: () => void;
+  switchToGemini?: () => Promise<AISettingsPublic>;
 }
 
 interface MessageRecord {
@@ -297,7 +298,9 @@ export class AISidebar {
         text: res.reply,
         suggestedCode: res.suggested_code || undefined,
         originalCodeSnapshot: originalSnapshot,
-        meta: `${res.provider} · ${res.model}`
+        meta: res.fallback_from
+          ? `${res.model} (tự chuyển từ ${res.fallback_from})`
+          : `${res.provider} · ${res.model}`
       });
     } catch (err) {
       this._messages.push({
@@ -332,6 +335,35 @@ export class AISidebar {
       body.className = 'jain-msg-body';
       body.innerHTML = renderMarkdownSafe(msg.text);
       card.appendChild(body);
+
+      if (msg.kind === 'assistant' && msg.meta) {
+        const metaEl = document.createElement('div');
+        metaEl.className = 'jain-hint';
+        metaEl.style.marginTop = '6px';
+        metaEl.textContent = msg.meta;
+        card.appendChild(metaEl);
+      }
+
+      if (
+        msg.kind === 'error' &&
+        this._settings?.active_provider !== 'gemini' &&
+        this._settings?.profiles.gemini.has_api_key &&
+        this._callbacks.switchToGemini
+      ) {
+        const recovery = document.createElement('div');
+        recovery.className = 'jain-code-actions';
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'jain-btn jain-btn--primary';
+        backBtn.textContent = 'Quay lại Google Gemini (đã có key)';
+        backBtn.addEventListener('click', () => {
+          void this._callbacks.switchToGemini?.().then(updated => {
+            this.setSettings(updated);
+          });
+        });
+        recovery.appendChild(backBtn);
+        card.appendChild(recovery);
+      }
 
       if (msg.kind === 'assistant' && msg.suggestedCode) {
         const current = msg.originalCodeSnapshot ?? '';

@@ -17,6 +17,17 @@ from .config_store import ProviderProfile
 
 _CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)\s*\n(.*?)```", re.DOTALL)
 
+# Ordered fallback chain for Gemini when the selected model hits 503/429/404/timeout.
+# Prefers strong, fast models verified live on Google's Generative Language API.
+GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3.8-flash",
+)
+_RETRYABLE_STATUS_CODES = {404, 429, 500, 502, 503, 504, 599}
+
 
 class ProviderError(Exception):
     """User-facing error raised by AI provider calls."""
@@ -154,6 +165,8 @@ async def call_gemini(
     history: list[dict[str, str]],
     language: str = "vi",
     http_fetch: HttpFetch = default_http_fetch,
+    model_override: str | None = None,
+    timeout: float = 30.0,
 ) -> str:
     api_key, _ = profile.effective_api_key()
     if not api_key:
@@ -164,6 +177,7 @@ async def call_gemini(
             status_code=400,
         )
 
+    model_name = (model_override or profile.model).strip()
     contents: list[dict[str, Any]] = []
     for turn in history:
         role = "model" if turn["role"] == "assistant" else "user"
@@ -175,12 +189,12 @@ async def call_gemini(
         "contents": contents,
         "generationConfig": {"temperature": 0.2},
     }
-    url = f"{profile.base_url}/models/{profile.model}:generateContent"
+    url = f"{profile.base_url}/models/{model_name}:generateContent"
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
     }
-    result = await http_fetch(url, "POST", headers, json.dumps(payload), 60.0)
+    result = await http_fetch(url, "POST", headers, json.dumps(payload), timeout)
     if result.status_code != 200:
         raise _friendly_http_error("gemini", result.status_code, result.body, profile.base_url, language)
 
@@ -274,9 +288,45 @@ async def generate_reply(
     history: list[dict[str, str]],
     language: str = "vi",
     http_fetch: HttpFetch = default_http_fetch,
+    allow_fallback: bool = True,
 ) -> dict[str, str]:
+    used_model = profile.model
+    fallback_from = ""
+
     if provider == "gemini":
-        reply = await call_gemini(profile, system_prompt, user_prompt, history, language, http_fetch)
+        candidates = [profile.model]
+        if allow_fallback:
+            for fb in GEMINI_FALLBACK_MODELS:
+                if fb not in candidates:
+                    candidates.append(fb)
+
+        last_error: ProviderError | None = None
+        reply = ""
+        for idx, candidate in enumerate(candidates):
+            try:
+                reply = await call_gemini(
+                    profile,
+                    system_prompt,
+                    user_prompt,
+                    history,
+                    language,
+                    http_fetch,
+                    model_override=candidate,
+                    timeout=30.0 if idx == 0 else 20.0,
+                )
+                used_model = candidate
+                if idx > 0:
+                    fallback_from = profile.model
+                break
+            except ProviderError as exc:
+                last_error = exc
+                # Stop immediately on auth/config errors (400, 401, 403)
+                if exc.status_code not in _RETRYABLE_STATUS_CODES:
+                    raise
+        else:
+            if last_error is not None:
+                raise last_error
+            raise ProviderError("No Gemini model responded.", status_code=503)
     elif provider == "openai_compatible":
         reply = await call_openai_compatible(
             profile, system_prompt, user_prompt, history, language, http_fetch
@@ -284,12 +334,15 @@ async def generate_reply(
     else:
         raise ProviderError(f"Unsupported provider: {provider}", status_code=400)
 
-    return {
+    out: dict[str, str] = {
         "reply": reply,
         "suggested_code": extract_suggested_code(reply),
         "provider": provider,
-        "model": profile.model,
+        "model": used_model,
     }
+    if fallback_from:
+        out["fallback_from"] = fallback_from
+    return out
 
 
 async def list_models(
