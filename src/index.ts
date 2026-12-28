@@ -205,9 +205,29 @@ const plugin: JupyterFrontEndPlugin<void> = {
         if (updated) {
           settingsCache = updated;
           sidebar.setSettings(updated);
+          const p = updated.active_provider;
+          const prof = updated.profiles[p];
+          const isLocal =
+            p === 'openai_compatible' &&
+            (prof.base_url.includes('localhost') ||
+              prof.base_url.includes('127.0.0.1'));
+          if (!prof.has_api_key && !isLocal) {
+            sidebar.showNotice(
+              'error',
+              `Đã lưu cấu hình **${p} / ${prof.model}**, nhưng **chưa có API key** cho endpoint này. Hãy nhập API key riêng (vd từ openrouter.ai/keys) hoặc bấm nút bên dưới để quay lại **Google Gemini**.`
+            );
+          } else {
+            sidebar.showNotice(
+              'assistant',
+              `Đã lưu cài đặt: **${p}** · \`${prof.model}\``
+            );
+          }
         }
       } catch (err) {
-        console.error('[jupyter-ai-notebook] Failed to open settings:', err);
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[jupyter-ai-notebook] Failed to open/save settings:', err);
+        settingsCache = null;
+        sidebar.showNotice('error', `Không thể lưu cài đặt: ${msg}`);
       }
     };
 

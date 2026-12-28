@@ -103,10 +103,17 @@ async function requestAPI<T>(
   }
 
   if (!response.ok) {
-    const msg =
-      typeof data?.error === 'string' && data.error
-        ? data.error
-        : `HTTP ${response.status} ${response.statusText}`;
+    let msg: string;
+    if (response.status === 403 || response.status === 401) {
+      msg =
+        'Phiên đăng nhập đã hết hạn hoặc máy chủ vừa khởi động lại (HTTP ' +
+        response.status +
+        '). Hãy bấm Ctrl+F5 để tải lại trang và đăng nhập lại!';
+    } else if (typeof data?.error === 'string' && data.error) {
+      msg = data.error;
+    } else {
+      msg = `HTTP ${response.status} ${response.statusText}`;
+    }
     throw new Error(msg);
   }
   return data as T;

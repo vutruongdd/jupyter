@@ -74,11 +74,27 @@ Path("/home/user/notebooks/welcome.ipynb").write_text(
 PY
 fi
 
+# Derive a stable cookie secret from the configured password/token so open browser
+# tabs do not hit HTTP 403 stale-session errors after container restarts/redeploys.
+COOKIE_SECRET_FILE="/home/user/.jupyter/cookie_secret"
+mkdir -p /home/user/.jupyter
+python - <<'PY'
+import hashlib, os
+from pathlib import Path
+
+secret_src = os.environ.get("JUPYTER_PASSWORD") or os.environ.get("JUPYTER_TOKEN") or ""
+digest = hashlib.sha256(f"jupyter-ai-notebook:{secret_src}".encode("utf-8")).digest()
+p = Path("/home/user/.jupyter/cookie_secret")
+p.write_bytes(digest)
+p.chmod(0o600)
+PY
+
 exec python -m notebook \
   --no-browser \
   --ip=0.0.0.0 \
   --port="$PORT" \
   --notebook-dir="$NOTEBOOK_DIR" \
+  --ServerApp.cookie_secret_file="$COOKIE_SECRET_FILE" \
   --ServerApp.allow_remote_access=True \
   --ServerApp.trust_xheaders=True \
   --ServerApp.disable_check_xsrf=False \

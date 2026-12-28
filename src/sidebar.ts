@@ -73,6 +73,12 @@ export class AISidebar {
     this._updateStatusBadge();
   }
 
+  showNotice(kind: 'assistant' | 'error', text: string): void {
+    this.setOpen(true);
+    this._messages.push({ kind, text });
+    this._renderMessages();
+  }
+
   toggle(): void {
     this.setOpen(!this._isOpen);
   }
