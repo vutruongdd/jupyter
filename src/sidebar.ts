@@ -27,12 +27,17 @@ interface MessageRecord {
   meta?: string;
 }
 
+const STORAGE_PREFIX = 'jain_chat_v1::';
+const MAX_STORED_MESSAGES = 60;
+const MAX_STORED_HISTORY = 20;
+
 export class AISidebar {
   readonly node: HTMLElement;
   private _isOpen = false;
   private _busy = false;
   private _scope: ContextScope = 'selected';
   private _speedMode: AISpeedMode = 'fast';
+  private _notebookKey = 'default';
   private _settings: AISettingsPublic | null = null;
   private _history: ChatTurn[] = [];
   private _messages: MessageRecord[] = [];
@@ -71,6 +76,60 @@ export class AISidebar {
       this._speedSelect.value = settings.speed_mode;
     }
     this._updateStatusBadge();
+  }
+
+  setNotebookKey(path: string): void {
+    const next = (path || '').trim() || 'default';
+    if (next === this._notebookKey) {
+      return;
+    }
+    this._notebookKey = next;
+    this._loadChat();
+    this._renderMessages();
+  }
+
+  private _storageKey(): string {
+    return `${STORAGE_PREFIX}${this._notebookKey}`;
+  }
+
+  private _loadChat(): void {
+    try {
+      const raw = window.localStorage?.getItem(this._storageKey());
+      if (!raw) {
+        this._messages = [];
+        this._history = [];
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      this._messages = Array.isArray(parsed?.messages)
+        ? parsed.messages.slice(-MAX_STORED_MESSAGES)
+        : [];
+      this._history = Array.isArray(parsed?.history)
+        ? parsed.history.slice(-MAX_STORED_HISTORY)
+        : [];
+    } catch {
+      this._messages = [];
+      this._history = [];
+    }
+  }
+
+  private _saveChat(): void {
+    try {
+      const persistableMessages = this._messages
+        .filter(m => m.kind === 'user' || m.kind === 'assistant')
+        .slice(-MAX_STORED_MESSAGES);
+      if (persistableMessages.length === 0) {
+        window.localStorage?.removeItem(this._storageKey());
+        return;
+      }
+      const payload = {
+        messages: persistableMessages,
+        history: this._history.slice(-MAX_STORED_HISTORY)
+      };
+      window.localStorage?.setItem(this._storageKey(), JSON.stringify(payload));
+    } catch {
+      /* Ignore storage quota or private-mode errors */
+    }
   }
 
   showNotice(kind: 'assistant' | 'error', text: string): void {
@@ -116,6 +175,7 @@ export class AISidebar {
     clearChatBtn.addEventListener('click', () => {
       this._history = [];
       this._messages = [];
+      this._saveChat();
       this._renderMessages();
     });
 
@@ -327,6 +387,7 @@ export class AISidebar {
           ? `${res.model} (tự chuyển từ ${res.fallback_from})`
           : `${res.provider} · ${res.model}`
       });
+      this._saveChat();
     } catch (err) {
       this._messages.push({
         kind: 'error',

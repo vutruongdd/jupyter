@@ -308,6 +308,7 @@ const plugin: JupyterFrontEndPlugin<void> = {
     };
 
     const attachToNotebook = (panel: NotebookPanel) => {
+      sidebar.setNotebookKey(panel.context.path);
       // Add subtle AI button to Notebook toolbar
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -340,6 +341,11 @@ const plugin: JupyterFrontEndPlugin<void> = {
       });
     };
 
+    tracker.currentChanged.connect((_sender, panel) => {
+      if (panel) {
+        sidebar.setNotebookKey(panel.context.path);
+      }
+    });
     tracker.widgetAdded.connect((_sender, panel) => {
       attachToNotebook(panel);
     });
