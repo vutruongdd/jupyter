@@ -1,0 +1,345 @@
+"""Async AI provider adapters (Gemini REST & OpenAI-compatible REST).
+
+Uses Tornado's AsyncHTTPClient (already installed with jupyter_server) so this
+extension has zero extra runtime dependencies.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable
+
+from tornado.httpclient import AsyncHTTPClient, HTTPClientError, HTTPRequest
+
+from .config_store import ProviderProfile
+
+_CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)\s*\n(.*?)```", re.DOTALL)
+
+
+class ProviderError(Exception):
+    """User-facing error raised by AI provider calls."""
+
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+@dataclass
+class HttpResult:
+    status_code: int
+    body: str
+
+
+HttpFetch = Callable[[str, str, dict[str, str], str | None, float], Awaitable[HttpResult]]
+
+
+async def default_http_fetch(
+    url: str,
+    method: str,
+    headers: dict[str, str],
+    body: str | None,
+    timeout: float = 60.0,
+) -> HttpResult:
+    client = AsyncHTTPClient()
+    req = HTTPRequest(
+        url=url,
+        method=method,
+        headers=headers,
+        body=body.encode("utf-8") if body is not None and method != "GET" else None,
+        connect_timeout=15.0,
+        request_timeout=timeout,
+    )
+    try:
+        resp = await client.fetch(req, raise_error=False)
+    except HTTPClientError as exc:
+        if exc.response is not None:
+            return HttpResult(
+                status_code=exc.code,
+                body=exc.response.body.decode("utf-8", errors="replace"),
+            )
+        raise ProviderError(str(exc), status_code=502) from exc
+    except OSError as exc:
+        raise ProviderError(str(exc), status_code=502) from exc
+
+    return HttpResult(
+        status_code=resp.code,
+        body=resp.body.decode("utf-8", errors="replace") if resp.body else "",
+    )
+
+
+def extract_suggested_code(text: str) -> str:
+    """Extract the most relevant Python code block from an AI reply."""
+    matches = _CODE_FENCE_RE.findall(text or "")
+    if not matches:
+        return ""
+    python_blocks = [code.strip("\n") for lang, code in matches if lang.lower() in ("python", "py")]
+    if python_blocks:
+        return python_blocks[-1]
+    generic_blocks = [code.strip("\n") for lang, code in matches if lang.strip() == ""]
+    if generic_blocks:
+        return generic_blocks[-1]
+    return ""
+
+
+def _friendly_http_error(
+    provider: str,
+    status_code: int,
+    body: str,
+    base_url: str,
+    language: str = "vi",
+) -> ProviderError:
+    detail = ""
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict):
+                detail = str(err.get("message") or "")
+            elif isinstance(err, str):
+                detail = err
+    except json.JSONDecodeError:
+        detail = body.strip()[:240]
+
+    is_vi = language == "vi"
+    if status_code in (401, 403):
+        msg = (
+            "API key không hợp lệ hoặc không có quyền truy cập. Kiểm tra lại trong phần Cài đặt AI."
+            if is_vi
+            else "Invalid or unauthorized API key. Please check your AI Settings."
+        )
+    elif status_code == 404:
+        msg = (
+            f"Không tìm thấy model hoặc endpoint ({base_url}). Kiểm tra lại tên model và Base URL."
+            if is_vi
+            else f"Model or endpoint not found ({base_url}). Check model name and Base URL."
+        )
+    elif status_code == 429:
+        msg = (
+            "Đã vượt giới hạn gọi API (rate limit). Hãy chờ một lát rồi thử lại."
+            if is_vi
+            else "API rate limit exceeded. Please wait a moment and try again."
+        )
+    elif status_code == 599:
+        if "localhost" in base_url or "127.0.0.1" in base_url:
+            msg = (
+                f"Không kết nối được tới server AI local tại {base_url}. Hãy chắc chắn Ollama/LM Studio đang chạy."
+                if is_vi
+                else f"Could not connect to local AI server at {base_url}. Make sure Ollama/LM Studio is running."
+            )
+        else:
+            msg = (
+                "Hết thời gian chờ hoặc không kết nối được tới máy chủ AI. Kiểm tra mạng và thử lại."
+                if is_vi
+                else "Request timed out or could not reach the AI server. Check your network and retry."
+            )
+    else:
+        msg = (
+            f"Lỗi từ nhà cung cấp AI ({provider}, HTTP {status_code})."
+            if is_vi
+            else f"AI provider error ({provider}, HTTP {status_code})."
+        )
+
+    if detail:
+        msg = f"{msg} ({detail[:200]})"
+    return ProviderError(msg, status_code=status_code if 400 <= status_code < 600 else 502)
+
+
+async def call_gemini(
+    profile: ProviderProfile,
+    system_prompt: str,
+    user_prompt: str,
+    history: list[dict[str, str]],
+    language: str = "vi",
+    http_fetch: HttpFetch = default_http_fetch,
+) -> str:
+    api_key, _ = profile.effective_api_key()
+    if not api_key:
+        raise ProviderError(
+            "Chưa cấu hình Gemini API key. Mở nút Cài đặt AI (⚙) để nhập key."
+            if language == "vi"
+            else "Gemini API key is not configured. Open AI Settings (⚙) to enter a key.",
+            status_code=400,
+        )
+
+    contents: list[dict[str, Any]] = []
+    for turn in history:
+        role = "model" if turn["role"] == "assistant" else "user"
+        contents.append({"role": role, "parts": [{"text": turn["content"]}]})
+    contents.append({"role": "user", "parts": [{"text": user_prompt}]})
+
+    payload: dict[str, Any] = {
+        "system_instruction": {"parts": [{"text": system_prompt}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.2},
+    }
+    url = f"{profile.base_url}/models/{profile.model}:generateContent"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    result = await http_fetch(url, "POST", headers, json.dumps(payload), 60.0)
+    if result.status_code != 200:
+        raise _friendly_http_error("gemini", result.status_code, result.body, profile.base_url, language)
+
+    try:
+        data = json.loads(result.body)
+        candidates = data.get("candidates") or []
+        parts = candidates[0]["content"]["parts"]
+        text = "".join(str(p.get("text") or "") for p in parts).strip()
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        raise ProviderError(
+            "Phản hồi từ Gemini không đúng định dạng mong đợi."
+            if language == "vi"
+            else "Unexpected response format from Gemini.",
+            status_code=502,
+        ) from exc
+
+    if not text:
+        raise ProviderError(
+            "Gemini trả về phản hồi rỗng. Thử hỏi lại rõ ràng hơn."
+            if language == "vi"
+            else "Gemini returned an empty response. Try rephrasing your prompt.",
+            status_code=502,
+        )
+    return text
+
+
+async def call_openai_compatible(
+    profile: ProviderProfile,
+    system_prompt: str,
+    user_prompt: str,
+    history: list[dict[str, str]],
+    language: str = "vi",
+    http_fetch: HttpFetch = default_http_fetch,
+) -> str:
+    api_key, _ = profile.effective_api_key()
+    is_local = "localhost" in profile.base_url or "127.0.0.1" in profile.base_url
+    if not api_key and not is_local:
+        raise ProviderError(
+            "Chưa cấu hình API key cho endpoint này. Mở Cài đặt AI (⚙) để nhập key."
+            if language == "vi"
+            else "API key is not configured for this endpoint. Open AI Settings (⚙) to enter a key.",
+            status_code=400,
+        )
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": user_prompt})
+
+    payload = {
+        "model": profile.model,
+        "messages": messages,
+        "temperature": 0.2,
+    }
+    url = f"{profile.base_url}/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    result = await http_fetch(url, "POST", headers, json.dumps(payload), 90.0)
+    if result.status_code != 200:
+        raise _friendly_http_error(
+            "openai_compatible", result.status_code, result.body, profile.base_url, language
+        )
+
+    try:
+        data = json.loads(result.body)
+        text = str(data["choices"][0]["message"]["content"] or "").strip()
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        raise ProviderError(
+            "Phản hồi từ server OpenAI-compatible không đúng định dạng mong đợi."
+            if language == "vi"
+            else "Unexpected response format from OpenAI-compatible server.",
+            status_code=502,
+        ) from exc
+
+    if not text:
+        raise ProviderError(
+            "Model trả về phản hồi rỗng."
+            if language == "vi"
+            else "The model returned an empty response.",
+            status_code=502,
+        )
+    return text
+
+
+async def generate_reply(
+    provider: str,
+    profile: ProviderProfile,
+    system_prompt: str,
+    user_prompt: str,
+    history: list[dict[str, str]],
+    language: str = "vi",
+    http_fetch: HttpFetch = default_http_fetch,
+) -> dict[str, str]:
+    if provider == "gemini":
+        reply = await call_gemini(profile, system_prompt, user_prompt, history, language, http_fetch)
+    elif provider == "openai_compatible":
+        reply = await call_openai_compatible(
+            profile, system_prompt, user_prompt, history, language, http_fetch
+        )
+    else:
+        raise ProviderError(f"Unsupported provider: {provider}", status_code=400)
+
+    return {
+        "reply": reply,
+        "suggested_code": extract_suggested_code(reply),
+        "provider": provider,
+        "model": profile.model,
+    }
+
+
+async def list_models(
+    provider: str,
+    profile: ProviderProfile,
+    language: str = "vi",
+    http_fetch: HttpFetch = default_http_fetch,
+) -> list[str]:
+    api_key, _ = profile.effective_api_key()
+    headers = {"Accept": "application/json"}
+    if provider == "gemini":
+        if not api_key:
+            raise ProviderError(
+                "Cần Gemini API key để tải danh sách model."
+                if language == "vi"
+                else "Gemini API key is required to list models.",
+                status_code=400,
+            )
+        headers["x-goog-api-key"] = api_key
+        url = f"{profile.base_url}/models"
+    elif provider == "openai_compatible":
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        url = f"{profile.base_url}/models"
+    else:
+        raise ProviderError(f"Unsupported provider: {provider}", status_code=400)
+
+    result = await http_fetch(url, "GET", headers, None, 20.0)
+    if result.status_code != 200:
+        raise _friendly_http_error(provider, result.status_code, result.body, profile.base_url, language)
+
+    try:
+        data = json.loads(result.body)
+    except json.JSONDecodeError as exc:
+        raise ProviderError("Invalid JSON response when listing models.", status_code=502) from exc
+
+    models: list[str] = []
+    if provider == "gemini":
+        for item in data.get("models") or []:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("supportedGenerationMethods") or []
+            if methods and "generateContent" not in methods:
+                continue
+            name = str(item.get("name") or "").removeprefix("models/").strip()
+            if name:
+                models.append(name)
+    else:
+        for item in data.get("data") or []:
+            if isinstance(item, dict) and item.get("id"):
+                models.append(str(item["id"]))
+
+    return sorted(set(models))

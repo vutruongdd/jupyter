@@ -1,0 +1,414 @@
+import {
+  AIMode,
+  AISettingsPublic,
+  ChatTurn,
+  ContextScope,
+  NotebookContext,
+  sendChat
+} from './api';
+import { computeLineDiff } from './diff';
+import { renderMarkdownSafe } from './markdown';
+
+export interface SidebarCallbacks {
+  getContext: (scope: ContextScope) => NotebookContext | undefined;
+  getActiveCellSource: () => string;
+  applyToActiveCell: (code: string) => void;
+  insertNewCellBelow: (code: string) => void;
+  openSettings: () => void;
+}
+
+interface MessageRecord {
+  kind: 'user' | 'assistant' | 'error';
+  text: string;
+  suggestedCode?: string;
+  originalCodeSnapshot?: string;
+  meta?: string;
+}
+
+export class AISidebar {
+  readonly node: HTMLElement;
+  private _isOpen = false;
+  private _busy = false;
+  private _scope: ContextScope = 'selected';
+  private _settings: AISettingsPublic | null = null;
+  private _history: ChatTurn[] = [];
+  private _messages: MessageRecord[] = [];
+  private _callbacks: SidebarCallbacks;
+
+  private _statusBadge!: HTMLSpanElement;
+  private _scopeSelect!: HTMLSelectElement;
+  private _messagesEl!: HTMLDivElement;
+  private _textarea!: HTMLTextAreaElement;
+  private _sendBtn!: HTMLButtonElement;
+  private _chipsEl!: HTMLDivElement;
+  private _onOpenChange?: (open: boolean) => void;
+
+  constructor(
+    callbacks: SidebarCallbacks,
+    onOpenChange?: (open: boolean) => void
+  ) {
+    this._callbacks = callbacks;
+    this._onOpenChange = onOpenChange;
+    this.node = document.createElement('aside');
+    this.node.className = 'jain-drawer jain-drawer--closed';
+    this.node.setAttribute('aria-label', 'AI Assistant');
+    this._build();
+    this._renderMessages();
+  }
+
+  get isOpen(): boolean {
+    return this._isOpen;
+  }
+
+  setSettings(settings: AISettingsPublic): void {
+    this._settings = settings;
+    this._updateStatusBadge();
+  }
+
+  toggle(): void {
+    this.setOpen(!this._isOpen);
+  }
+
+  setOpen(open: boolean): void {
+    this._isOpen = open;
+    this.node.classList.toggle('jain-drawer--closed', !open);
+    this._onOpenChange?.(open);
+    if (open) {
+      this._textarea.focus();
+    }
+  }
+
+  async runQuickAction(mode: AIMode, message = ''): Promise<void> {
+    this.setOpen(true);
+    await this._submit(mode, message);
+  }
+
+  private _build(): void {
+    // Header
+    const header = document.createElement('div');
+    header.className = 'jain-header';
+    const title = document.createElement('div');
+    title.className = 'jain-title';
+    title.textContent = '✨ AI Assistant';
+
+    const headerActions = document.createElement('div');
+    headerActions.className = 'jain-header-actions';
+
+    const clearChatBtn = document.createElement('button');
+    clearChatBtn.type = 'button';
+    clearChatBtn.className = 'jain-icon-btn';
+    clearChatBtn.title = 'Xóa hội thoại';
+    clearChatBtn.textContent = '🗑';
+    clearChatBtn.addEventListener('click', () => {
+      this._history = [];
+      this._messages = [];
+      this._renderMessages();
+    });
+
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'jain-icon-btn';
+    settingsBtn.title = 'Cài đặt AI';
+    settingsBtn.textContent = '⚙';
+    settingsBtn.addEventListener('click', () => this._callbacks.openSettings());
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'jain-icon-btn';
+    closeBtn.title = 'Đóng (Alt+A)';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => this.setOpen(false));
+
+    headerActions.append(clearChatBtn, settingsBtn, closeBtn);
+    header.append(title, headerActions);
+
+    // Status + context bar
+    const statusBar = document.createElement('div');
+    statusBar.className = 'jain-status-bar';
+
+    const scopeWrap = document.createElement('div');
+    scopeWrap.className = 'jain-row';
+    const scopeLabel = document.createElement('span');
+    scopeLabel.textContent = 'Ngữ cảnh:';
+    this._scopeSelect = document.createElement('select');
+    this._scopeSelect.className = 'jain-select';
+    this._scopeSelect.innerHTML = `
+      <option value="selected">Cell đang chọn</option>
+      <option value="recent">Cell + 5 cell trước</option>
+      <option value="overview">Toàn bộ notebook</option>
+    `;
+    this._scopeSelect.addEventListener('change', () => {
+      this._scope = this._scopeSelect.value as ContextScope;
+    });
+    scopeWrap.append(scopeLabel, this._scopeSelect);
+
+    this._statusBadge = document.createElement('span');
+    this._statusBadge.className = 'jain-badge';
+    this._statusBadge.textContent = '...';
+    this._statusBadge.title = 'Bấm ⚙ để thay đổi cấu hình AI';
+    this._statusBadge.style.cursor = 'pointer';
+    this._statusBadge.addEventListener('click', () =>
+      this._callbacks.openSettings()
+    );
+
+    statusBar.append(scopeWrap, this._statusBadge);
+
+    // Messages area
+    this._messagesEl = document.createElement('div');
+    this._messagesEl.className = 'jain-messages';
+
+    // Quick action chips
+    this._chipsEl = document.createElement('div');
+    this._chipsEl.className = 'jain-chips';
+    const actions: Array<{ label: string; mode: AIMode }> = [
+      { label: 'Giải thích', mode: 'explain' },
+      { label: 'Sửa lỗi', mode: 'fix' },
+      { label: 'Tối ưu code', mode: 'refactor' },
+      { label: 'Tạo code', mode: 'generate' }
+    ];
+    for (const act of actions) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'jain-chip';
+      chip.textContent = act.label;
+      chip.addEventListener('click', () => {
+        if (act.mode === 'generate') {
+          const prompt = this._textarea.value.trim();
+          if (!prompt) {
+            this._textarea.placeholder =
+              'Mô tả code bạn muốn tạo rồi bấm Enter...';
+            this._textarea.focus();
+            return;
+          }
+          this._textarea.value = '';
+          void this._submit('generate', prompt);
+        } else {
+          const prompt = this._textarea.value.trim();
+          this._textarea.value = '';
+          void this._submit(act.mode, prompt);
+        }
+      });
+      this._chipsEl.appendChild(chip);
+    }
+
+    // Composer
+    const composer = document.createElement('div');
+    composer.className = 'jain-composer';
+    this._textarea = document.createElement('textarea');
+    this._textarea.className = 'jain-textarea';
+    this._textarea.placeholder =
+      'Hỏi AI hoặc mô tả code cần viết... (Enter để gửi, Shift+Enter xuống dòng)';
+    this._textarea.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        void this._submitFromTextarea();
+      }
+    });
+
+    const footer = document.createElement('div');
+    footer.className = 'jain-composer-footer';
+    const hint = document.createElement('span');
+    hint.textContent = 'Phím tắt: Alt+A đóng/mở';
+    this._sendBtn = document.createElement('button');
+    this._sendBtn.type = 'button';
+    this._sendBtn.className = 'jain-btn jain-btn--primary';
+    this._sendBtn.textContent = 'Gửi';
+    this._sendBtn.addEventListener('click', () => {
+      void this._submitFromTextarea();
+    });
+    footer.append(hint, this._sendBtn);
+    composer.append(this._textarea, footer);
+
+    this.node.append(
+      header,
+      statusBar,
+      this._messagesEl,
+      this._chipsEl,
+      composer
+    );
+  }
+
+  private _updateStatusBadge(): void {
+    if (!this._settings) {
+      this._statusBadge.textContent = 'Chưa tải cấu hình';
+      this._statusBadge.className = 'jain-badge';
+      return;
+    }
+    const provider = this._settings.active_provider;
+    const profile = this._settings.profiles[provider];
+    const isLocal =
+      provider === 'openai_compatible' &&
+      (profile.base_url.includes('localhost') ||
+        profile.base_url.includes('127.0.0.1'));
+
+    if (profile.has_api_key || isLocal) {
+      this._statusBadge.className = 'jain-badge jain-badge--ok';
+      this._statusBadge.textContent = profile.model;
+    } else {
+      this._statusBadge.className = 'jain-badge jain-badge--warn';
+      this._statusBadge.textContent = 'Chưa nhập key ⚙';
+    }
+  }
+
+  private async _submitFromTextarea(): Promise<void> {
+    const text = this._textarea.value.trim();
+    if (!text) {
+      return;
+    }
+    this._textarea.value = '';
+    await this._submit('chat', text);
+  }
+
+  private async _submit(mode: AIMode, message: string): Promise<void> {
+    if (this._busy) {
+      return;
+    }
+    const labels: Record<AIMode, string> = {
+      chat: message,
+      generate: message || 'Tạo code cho cell hiện tại',
+      explain: message || 'Giải thích cell hiện tại',
+      fix: message || 'Sửa lỗi cell hiện tại',
+      refactor: message || 'Tối ưu code trong cell hiện tại'
+    };
+
+    const userText = labels[mode];
+    const originalSnapshot = this._callbacks.getActiveCellSource();
+    const context = this._callbacks.getContext(this._scope);
+
+    this._messages.push({ kind: 'user', text: userText });
+    this._busy = true;
+    this._sendBtn.disabled = true;
+    this._sendBtn.textContent = 'Đang nghĩ...';
+    this._renderMessages();
+
+    try {
+      const res = await sendChat({
+        mode,
+        message,
+        notebook_context: context,
+        history: this._history.slice(-10),
+        language: this._settings?.language
+      });
+
+      this._history.push({ role: 'user', content: userText });
+      this._history.push({ role: 'assistant', content: res.reply });
+      this._messages.push({
+        kind: 'assistant',
+        text: res.reply,
+        suggestedCode: res.suggested_code || undefined,
+        originalCodeSnapshot: originalSnapshot,
+        meta: `${res.provider} · ${res.model}`
+      });
+    } catch (err) {
+      this._messages.push({
+        kind: 'error',
+        text: err instanceof Error ? err.message : String(err)
+      });
+    } finally {
+      this._busy = false;
+      this._sendBtn.disabled = false;
+      this._sendBtn.textContent = 'Gửi';
+      this._renderMessages();
+    }
+  }
+
+  private _renderMessages(): void {
+    this._messagesEl.innerHTML = '';
+
+    if (this._messages.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'jain-empty';
+      empty.innerHTML =
+        '<strong>Xin chào!</strong><br/>Mình có thể giúp bạn <b>giải thích code</b>, <b>sửa lỗi traceback</b>, <b>tối ưu</b> hoặc <b>viết cell mới</b>.<br/><br/>Bấm <b>⚙</b> ở góc trên để chọn Gemini, OpenAI hoặc Ollama trước khi bắt đầu.';
+      this._messagesEl.appendChild(empty);
+      return;
+    }
+
+    for (const msg of this._messages) {
+      const card = document.createElement('div');
+      card.className = `jain-msg jain-msg--${msg.kind}`;
+
+      const body = document.createElement('div');
+      body.className = 'jain-msg-body';
+      body.innerHTML = renderMarkdownSafe(msg.text);
+      card.appendChild(body);
+
+      if (msg.kind === 'assistant' && msg.suggestedCode) {
+        const current = msg.originalCodeSnapshot ?? '';
+        const diffWrap = document.createElement('div');
+        diffWrap.className = 'jain-diff';
+        const diffHeader = document.createElement('div');
+        diffHeader.className = 'jain-diff-header';
+        diffHeader.textContent = current.trim()
+          ? 'Xem trước thay đổi (Diff với cell lúc hỏi)'
+          : 'Code đề xuất cho cell mới';
+        const diffBody = document.createElement('div');
+        diffBody.className = 'jain-diff-body';
+
+        const lines = computeLineDiff(current, msg.suggestedCode);
+        for (const line of lines) {
+          const el = document.createElement('div');
+          el.className =
+            line.type === 'add'
+              ? 'jain-diff-line jain-diff-line--add'
+              : line.type === 'del'
+                ? 'jain-diff-line jain-diff-line--del'
+                : 'jain-diff-line';
+          const prefix =
+            line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : '  ';
+          el.textContent = `${prefix}${line.text}`;
+          diffBody.appendChild(el);
+        }
+        diffWrap.append(diffHeader, diffBody);
+        card.appendChild(diffWrap);
+
+        const actions = document.createElement('div');
+        actions.className = 'jain-code-actions';
+
+        const code = msg.suggestedCode;
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'jain-btn jain-btn--primary';
+        applyBtn.textContent = 'Áp dụng vào cell';
+        applyBtn.addEventListener('click', () => {
+          this._callbacks.applyToActiveCell(code);
+        });
+
+        const insertBtn = document.createElement('button');
+        insertBtn.type = 'button';
+        insertBtn.className = 'jain-btn';
+        insertBtn.textContent = 'Chèn cell mới';
+        insertBtn.addEventListener('click', () => {
+          this._callbacks.insertNewCellBelow(code);
+        });
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'jain-btn';
+        copyBtn.textContent = 'Sao chép';
+        copyBtn.addEventListener('click', () => {
+          void navigator.clipboard?.writeText(code).then(() => {
+            copyBtn.textContent = 'Đã chép ✓';
+            setTimeout(() => {
+              copyBtn.textContent = 'Sao chép';
+            }, 1400);
+          });
+        });
+
+        actions.append(applyBtn, insertBtn, copyBtn);
+        card.appendChild(actions);
+      }
+
+      this._messagesEl.appendChild(card);
+    }
+
+    if (this._busy) {
+      const loading = document.createElement('div');
+      loading.className = 'jain-hint';
+      loading.textContent = '⏳ Đang chờ AI phản hồi...';
+      this._messagesEl.appendChild(loading);
+    }
+
+    this._messagesEl.scrollTop = this._messagesEl.scrollHeight;
+  }
+}

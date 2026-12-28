@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jupyter_ai_notebook"
+version = "0.1.0"
+description = "Jupyter Notebook 7 extension with integrated AI assistant (Gemini, OpenAI, Ollama) ready for online Docker hosting and local practice."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "jupyter_server>=2.7,<3",
+    "notebook>=7.0,<8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[tool.setuptools.packages.find]
+include = ["jupyter_ai_notebook*"]
+
+[tool.setuptools.package-data]
+jupyter_ai_notebook = ["labextension/**/*", "labextension/*"]
+
+[tool.setuptools.data-files]
+"etc/jupyter/jupyter_server_config.d" = [
+    "jupyter-config/server-config/jupyter_ai_notebook.json"
+]
+"share/jupyter/labextensions/jupyter-ai-notebook" = [
+    "jupyter_ai_notebook/labextension/package.json"
+]
+"share/jupyter/labextensions/jupyter-ai-notebook/static" = [
+    "jupyter_ai_notebook/labextension/static/*"
+]

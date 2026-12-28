@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PORT="${PORT:-7860}"
+NOTEBOOK_DIR="${NOTEBOOK_DIR:-/home/user/notebooks}"
+mkdir -p "$NOTEBOOK_DIR"
+
+# Refuse to expose an unauthenticated Python execution server on 0.0.0.0
+if [[ -z "${JUPYTER_PASSWORD:-}" && -z "${JUPYTER_TOKEN:-}" ]]; then
+  echo "ERROR: You must set JUPYTER_PASSWORD or JUPYTER_TOKEN before running online." >&2
+  echo "On Hugging Face Spaces: Settings -> Variables and secrets -> New secret." >&2
+  exit 1
+fi
+
+AUTH_ARGS=()
+if [[ -n "${JUPYTER_PASSWORD:-}" ]]; then
+  HASHED_PASSWORD="$(python -c 'import os; from jupyter_server.auth import passwd; print(passwd(os.environ["JUPYTER_PASSWORD"]))')"
+  AUTH_ARGS+=(
+    "--IdentityProvider.hashed_password=${HASHED_PASSWORD}"
+    "--IdentityProvider.token="
+  )
+else
+  AUTH_ARGS+=("--IdentityProvider.token=${JUPYTER_TOKEN}")
+fi
+
+# Create a tiny welcome notebook once if directory is empty
+if [[ -z "$(ls -A "$NOTEBOOK_DIR" 2>/dev/null || true)" ]]; then
+  python - <<'PY'
+import json
+from pathlib import Path
+
+welcome = {
+    "cells": [
+        {
+            "cell_type": "markdown",
+            "metadata": {},
+            "source": [
+                "# Chào mừng tới Jupyter AI Notebook\n",
+                "\n",
+                "- Bấm nút **`✨ AI`** trên thanh công cụ (hoặc **`Alt+A`**) để mở trợ lý AI.\n",
+                "- Bấm **`⚙`** trong panel AI để chọn **Gemini**, **OpenAI** hoặc **Ollama** (nếu đã cấu hình Secret thì dùng ngay!).\n",
+                "- **Lưu ý:** Khi xong buổi thực hành trên server miễn phí, nhớ vào **File → Download** để lưu file `.ipynb` về máy / Google Drive."
+            ],
+        },
+        {
+            "cell_type": "code",
+            "execution_count": None,
+            "metadata": {},
+            "outputs": [],
+            "source": [
+                "import numpy as np\n",
+                "import pandas as pd\n",
+                "\n",
+                "df = pd.DataFrame({'mon': ['Toan', 'Ly', 'Hoa'], 'diem': [8.5, 9.0, 8.0]})\n",
+                "df"
+            ],
+        },
+    ],
+    "metadata": {
+        "kernelspec": {
+            "display_name": "Python 3 (ipykernel)",
+            "language": "python",
+            "name": "python3",
+        },
+        "language_info": {"name": "python", "version": "3.11"},
+    },
+    "nbformat": 4,
+    "nbformat_minor": 5,
+}
+Path("/home/user/notebooks/welcome.ipynb").write_text(
+    json.dumps(welcome, ensure_ascii=False, indent=2), encoding="utf-8"
+)
+PY
+fi
+
+exec python -m notebook \
+  --no-browser \
+  --ip=0.0.0.0 \
+  --port="$PORT" \
+  --notebook-dir="$NOTEBOOK_DIR" \
+  --ServerApp.allow_remote_access=True \
+  --ServerApp.trust_xheaders=True \
+  --ServerApp.disable_check_xsrf=False \
+  "${AUTH_ARGS[@]}"

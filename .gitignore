@@ -1,0 +1,8 @@
+node_modules/
+lib/
+tsconfig.tsbuildinfo
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.env

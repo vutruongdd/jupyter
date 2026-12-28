@@ -1,0 +1,157 @@
+import { URLExt } from '@jupyterlab/coreutils';
+import { ServerConnection } from '@jupyterlab/services';
+
+export type AIProviderName = 'gemini' | 'openai_compatible';
+export type AILanguage = 'vi' | 'en';
+export type AIMode = 'chat' | 'generate' | 'explain' | 'fix' | 'refactor';
+export type ContextScope = 'selected' | 'recent' | 'overview';
+
+export interface ProviderProfilePublic {
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_source: 'session' | 'env' | 'none';
+  api_key_preview: string;
+}
+
+export interface AISettingsPublic {
+  active_provider: AIProviderName;
+  language: AILanguage;
+  persist: boolean;
+  profiles: Record<AIProviderName, ProviderProfilePublic>;
+}
+
+export interface AISettingsUpdate {
+  active_provider?: AIProviderName;
+  language?: AILanguage;
+  persist?: boolean;
+  provider?: AIProviderName;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+}
+
+export interface CellContext {
+  index: number;
+  cell_type: string;
+  source: string;
+  output_text?: string;
+  error_text?: string;
+}
+
+export interface NotebookContext {
+  scope: ContextScope;
+  notebook_name?: string;
+  recent_cells?: CellContext[];
+  active_cell?: CellContext;
+}
+
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ChatResponse {
+  reply: string;
+  suggested_code: string;
+  provider: AIProviderName;
+  model: string;
+}
+
+export interface TestResponse {
+  ok: boolean;
+  provider: AIProviderName;
+  model: string;
+  reply: string;
+}
+
+export interface ModelsResponse {
+  provider: AIProviderName;
+  models: string[];
+}
+
+async function requestAPI<T>(
+  endPoint: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const settings = ServerConnection.makeSettings();
+  const requestUrl = URLExt.join(
+    settings.baseUrl,
+    'jupyter-ai-notebook',
+    endPoint
+  );
+
+  const response = await ServerConnection.makeRequest(
+    requestUrl,
+    init,
+    settings
+  );
+
+  let data: any = {};
+  const text = await response.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+
+  if (!response.ok) {
+    const msg =
+      typeof data?.error === 'string' && data.error
+        ? data.error
+        : `HTTP ${response.status} ${response.statusText}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export function getSettings(): Promise<AISettingsPublic> {
+  return requestAPI<AISettingsPublic>('settings', { method: 'GET' });
+}
+
+export function updateSettings(
+  update: AISettingsUpdate
+): Promise<AISettingsPublic> {
+  return requestAPI<AISettingsPublic>('settings', {
+    method: 'POST',
+    body: JSON.stringify(update),
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+export function testConnection(
+  provider?: AIProviderName
+): Promise<TestResponse> {
+  return requestAPI<TestResponse>('settings/test', {
+    method: 'POST',
+    body: JSON.stringify(provider ? { provider } : {}),
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+export function listModels(
+  provider?: AIProviderName
+): Promise<ModelsResponse> {
+  return requestAPI<ModelsResponse>('models', {
+    method: 'POST',
+    body: JSON.stringify(provider ? { provider } : {}),
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+export function sendChat(payload: {
+  mode: AIMode;
+  message: string;
+  notebook_context?: NotebookContext;
+  history: ChatTurn[];
+  language?: AILanguage;
+}): Promise<ChatResponse> {
+  return requestAPI<ChatResponse>('chat', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'Content-Type': 'application/json' }
+  });
+}

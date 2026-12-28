@@ -1,0 +1,51 @@
+{
+  "name": "jupyter-ai-notebook",
+  "version": "0.1.0",
+  "description": "AI Assistant extension for Jupyter Notebook 7 (Gemini, OpenAI-compatible, Ollama).",
+  "keywords": [
+    "jupyter",
+    "jupyterlab",
+    "jupyterlab-extension",
+    "notebook"
+  ],
+  "homepage": "https://github.com/example/jupyter-ai-notebook",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "style": "style/index.css",
+  "files": [
+    "lib/**/*.{d.ts,js,js.map}",
+    "style/**/*.{css,js}",
+    "style/index.js"
+  ],
+  "scripts": {
+    "build": "tsc --sourceMap && jupyter labextension build . && node scripts/fix-manifest.js",
+    "build:prod": "tsc --sourceMap && jupyter labextension build --development False . && node scripts/fix-manifest.js",
+    "clean": "rimraf lib jupyter_ai_notebook/labextension tsconfig.tsbuildinfo",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@jupyterlab/application": "~4.6.1",
+    "@jupyterlab/apputils": "~4.7.1",
+    "@jupyterlab/cells": "~4.6.1",
+    "@jupyterlab/coreutils": "~6.6.1",
+    "@jupyterlab/nbformat": "~4.6.1",
+    "@jupyterlab/notebook": "~4.6.1",
+    "@jupyterlab/services": "~7.6.1",
+    "@jupyterlab/ui-components": "~4.6.1",
+    "@lumino/widgets": "^2.3.1"
+  },
+  "devDependencies": {
+    "@jupyterlab/builder": "^4.0.0",
+    "typescript": "~5.5.4"
+  },
+  "jupyterlab": {
+    "extension": true,
+    "outputDir": "jupyter_ai_notebook/labextension",
+    "_build": {
+      "load": "static/remoteEntry.7c305151e31fc109733b.js",
+      "extension": "./extension",
+      "style": "./style"
+    }
+  }
+}

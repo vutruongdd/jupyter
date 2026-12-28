@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+from tornado import testing, web
+
+from jupyter_ai_notebook.config_store import ConfigStore
+from jupyter_ai_notebook.handlers import setup_handlers
+from jupyter_ai_notebook.providers import HttpResult
+
+
+class TestAIHandlers(testing.AsyncHTTPTestCase):
+    def get_app(self) -> web.Application:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        store = ConfigStore(settings_path=Path(self._tmpdir.name) / "settings.json")
+        store.update(
+            {
+                "active_provider": "gemini",
+                "model": "gemini-2.5-flash",
+                "api_key": "AIzaHANDLERKEY123456",
+            }
+        )
+
+        async def fake_fetch(url, method, headers, body, timeout):
+            if url.endswith("/models"):
+                return HttpResult(
+                    status_code=200,
+                    body=json.dumps(
+                        {
+                            "models": [
+                                {
+                                    "name": "models/gemini-2.5-flash",
+                                    "supportedGenerationMethods": ["generateContent"],
+                                }
+                            ]
+                        }
+                    ),
+                )
+            return HttpResult(
+                status_code=200,
+                body=json.dumps(
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "text": "Sửa lỗi:\n```python\ndf.head()\n```"
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                ),
+            )
+
+        app = web.Application(
+            base_url="/",
+            cookie_secret="test-secret",
+            xsrf_cookies=True,
+            disable_check_xsrf=False,
+            allow_unauthenticated_access=True,
+            jupyter_ai_notebook_config=store,
+            jupyter_ai_notebook_http_fetch=fake_fetch,
+        )
+        # Stub minimal server identity provider returning authenticated user
+        class _AllowAllIdentity:
+            def get_user(self, handler):
+                return {"username": "student"}
+
+            def is_token_authenticated(self, handler):
+                return False
+
+            def check_xsrf_cookie(self, handler):
+                return None
+
+            def should_check_origin(self, handler):
+                return False
+
+            @property
+            def auth_enabled(self):
+                return True
+
+        app.settings["identity_provider"] = _AllowAllIdentity()
+        app.settings["authorizer"] = type(
+            "_AllowAllAuthorizer", (), {"is_authorized": lambda *a, **k: True}
+        )()
+        setup_handlers(app)
+        return app
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+        super().tearDown()
+
+    def _xsrf_headers(self) -> dict[str, str]:
+        return {
+            "Content-Type": "application/json",
+            "Cookie": "_xsrf=2|12345678|abcdef0123456789abcdef0123456789|1700000000",
+            "X-XSRFToken": "2|12345678|abcdef0123456789abcdef0123456789|1700000000",
+        }
+
+    def test_settings_get_and_post_never_leak_key(self) -> None:
+        resp = self.fetch("/jupyter-ai-notebook/settings")
+        assert resp.code == 200
+        body = resp.body.decode("utf-8")
+        assert "AIzaHANDLERKEY123456" not in body
+        data = json.loads(body)
+        assert data["profiles"]["gemini"]["has_api_key"] is True
+        assert data["profiles"]["gemini"]["api_key_preview"] == "AIza...3456"
+
+        # POST without XSRF token MUST be rejected
+        denied = self.fetch(
+            "/jupyter-ai-notebook/settings",
+            method="POST",
+            body=json.dumps({"language": "en"}),
+            headers={"Content-Type": "application/json"},
+        )
+        assert denied.code == 403
+
+        post = self.fetch(
+            "/jupyter-ai-notebook/settings",
+            method="POST",
+            body=json.dumps({"language": "en"}),
+            headers=self._xsrf_headers(),
+        )
+        assert post.code == 200
+        assert json.loads(post.body)["language"] == "en"
+
+    def test_chat_and_test_and_models_endpoints(self) -> None:
+        chat = self.fetch(
+            "/jupyter-ai-notebook/chat",
+            method="POST",
+            body=json.dumps(
+                {
+                    "mode": "fix",
+                    "message": "",
+                    "notebook_context": {
+                        "scope": "selected",
+                        "active_cell": {
+                            "index": 0,
+                            "cell_type": "code",
+                            "source": "df.headd()",
+                            "error_text": "AttributeError: no attribute 'headd'",
+                        },
+                    },
+                }
+            ),
+            headers=self._xsrf_headers(),
+        )
+        assert chat.code == 200
+        result = json.loads(chat.body)
+        assert result["suggested_code"] == "df.head()"
+
+        test_resp = self.fetch(
+            "/jupyter-ai-notebook/settings/test",
+            method="POST",
+            body="{}",
+            headers=self._xsrf_headers(),
+        )
+        assert test_resp.code == 200
+        assert json.loads(test_resp.body)["ok"] is True
+
+        models_resp = self.fetch(
+            "/jupyter-ai-notebook/models",
+            method="POST",
+            body="{}",
+            headers=self._xsrf_headers(),
+        )
+        assert models_resp.code == 200
+        assert json.loads(models_resp.body)["models"] == ["gemini-2.5-flash"]
+
+    def test_invalid_mode_returns_400(self) -> None:
+        chat = self.fetch(
+            "/jupyter-ai-notebook/chat",
+            method="POST",
+            body=json.dumps({"mode": "destroy_universe"}),
+            headers=self._xsrf_headers(),
+        )
+        assert chat.code == 400

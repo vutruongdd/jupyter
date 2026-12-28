@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from jupyter_ai_notebook.config_store import ProviderProfile
+from jupyter_ai_notebook.providers import (
+    HttpResult,
+    ProviderError,
+    extract_suggested_code,
+    generate_reply,
+    list_models,
+)
+
+
+def test_extract_suggested_code_prefers_python_fence() -> None:
+    reply = (
+        "Nguyên nhân là sai tên hàm.\n"
+        "```text\nold output\n```\n"
+        "```python\nimport pandas as pd\ndf.head()\n```\n"
+    )
+    assert extract_suggested_code(reply) == "import pandas as pd\ndf.head()"
+
+
+def test_gemini_adapter_uses_header_not_query_param() -> None:
+    captured = {}
+
+    async def fake_fetch(url, method, headers, body, timeout):
+        captured["url"] = url
+        captured["method"] = method
+        captured["headers"] = headers
+        captured["body"] = json.loads(body)
+        return HttpResult(
+            status_code=200,
+            body=json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "Đây là code:\n```python\nprint(42)\n```"}
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ),
+        )
+
+    profile = ProviderProfile(
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model="gemini-2.5-flash",
+        session_api_key="AIzaSECRET123456",
+    )
+    result = asyncio.run(
+        generate_reply("gemini", profile, "sys", "user", [], "vi", fake_fetch)
+    )
+    assert "AIzaSECRET123456" not in captured["url"]
+    assert captured["headers"]["x-goog-api-key"] == "AIzaSECRET123456"
+    assert result["suggested_code"] == "print(42)"
+    assert result["model"] == "gemini-2.5-flash"
+
+
+def test_openai_compatible_local_ollama_allows_no_api_key() -> None:
+    captured = {}
+
+    async def fake_fetch(url, method, headers, body, timeout):
+        captured["url"] = url
+        captured["headers"] = headers
+        return HttpResult(
+            status_code=200,
+            body=json.dumps(
+                {
+                    "choices": [
+                        {"message": {"content": "```python\nx = [1, 2, 3]\n```"}}
+                    ]
+                }
+            ),
+        )
+
+    profile = ProviderProfile(
+        base_url="http://localhost:11434/v1",
+        model="qwen2.5-coder:7b",
+    )
+    result = asyncio.run(
+        generate_reply("openai_compatible", profile, "sys", "user", [], "vi", fake_fetch)
+    )
+    assert captured["url"] == "http://localhost:11434/v1/chat/completions"
+    assert "Authorization" not in captured["headers"]
+    assert result["suggested_code"] == "x = [1, 2, 3]"
+
+
+def test_error_mapping_401_and_ollama_offline() -> None:
+    async def fetch_401(url, method, headers, body, timeout):
+        return HttpResult(status_code=401, body='{"error":{"message":"bad key"}}')
+
+    profile = ProviderProfile(
+        base_url="https://api.openai.com/v1",
+        model="gpt-4o-mini",
+        session_api_key="sk-bad",
+    )
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(generate_reply("openai_compatible", profile, "sys", "hi", [], "vi", fetch_401))
+    assert exc_info.value.status_code == 401
+    assert "API key" in exc_info.value.message
+
+    async def fetch_timeout(url, method, headers, body, timeout):
+        return HttpResult(status_code=599, body="Connection refused")
+
+    local = ProviderProfile(base_url="http://localhost:11434/v1", model="llama3.2")
+    with pytest.raises(ProviderError) as exc_info2:
+        asyncio.run(generate_reply("openai_compatible", local, "sys", "hi", [], "vi", fetch_timeout))
+    assert "Ollama" in exc_info2.value.message
+
+
+def test_list_models_for_openai_compatible() -> None:
+    async def fake_fetch(url, method, headers, body, timeout):
+        return HttpResult(
+            status_code=200,
+            body=json.dumps({"data": [{"id": "qwen2.5-coder:7b"}, {"id": "llama3.2"}]}),
+        )
+
+    profile = ProviderProfile(base_url="http://localhost:11434/v1", model="qwen2.5-coder:7b")
+    models = asyncio.run(list_models("openai_compatible", profile, "vi", fake_fetch))
+    assert models == ["llama3.2", "qwen2.5-coder:7b"]
