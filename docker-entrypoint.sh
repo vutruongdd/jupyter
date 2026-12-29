@@ -110,6 +110,18 @@ if restored:
 PY
 fi
 
+# Disable heavy unused jupyter_lsp extension cleanly via Jupyter config drop-in
+mkdir -p /home/user/.jupyter/jupyter_server_config.d
+cat > /home/user/.jupyter/jupyter_server_config.d/disable_lsp.json <<'JSON'
+{
+  "ServerApp": {
+    "jpserver_extensions": {
+      "jupyter_lsp": false
+    }
+  }
+}
+JSON
+
 exec python -m notebook \
   --no-browser \
   --ip=0.0.0.0 \
@@ -119,7 +131,6 @@ exec python -m notebook \
   --ServerApp.allow_remote_access=True \
   --ServerApp.trust_xheaders=True \
   --ServerApp.disable_check_xsrf=False \
-  --ServerApp.jpserver_extensions='{"jupyter_lsp": false}' \
   --MappingKernelManager.cull_idle_timeout=600 \
   --MappingKernelManager.cull_interval=60 \
   --MappingKernelManager.cull_connected=False \
