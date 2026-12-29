@@ -181,6 +181,53 @@ def test_gemini_thinking_config_fallback_on_400() -> None:
     assert result["reply"] == "OK!"
 
 
+def test_gemini_and_openai_send_images() -> None:
+    captured_gem = {}
+
+    async def fake_gem(url, method, headers, body, timeout):
+        captured_gem["body"] = json.loads(body)
+        return HttpResult(
+            status_code=200,
+            body=json.dumps({"candidates": [{"content": {"parts": [{"text": "Thấy lỗi SyntaxError trong ảnh"}]}}]}),
+        )
+
+    gem_prof = ProviderProfile(
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model="gemini-3.5-flash-lite",
+        session_api_key="AIzaSECRET123456",
+    )
+    imgs = [{"mime_type": "image/png", "data": "iVBORw0KGgo="}]
+    r1 = asyncio.run(
+        generate_reply("gemini", gem_prof, "sys", "doc anh", [], "vi", fake_gem, images=imgs)
+    )
+    assert r1["reply"] == "Thấy lỗi SyntaxError trong ảnh"
+    parts = captured_gem["body"]["contents"][-1]["parts"]
+    assert parts[1]["inline_data"]["mime_type"] == "image/png"
+    assert parts[1]["inline_data"]["data"] == "iVBORw0KGgo="
+
+    captured_oai = {}
+
+    async def fake_oai(url, method, headers, body, timeout):
+        captured_oai["body"] = json.loads(body)
+        return HttpResult(
+            status_code=200,
+            body=json.dumps({"choices": [{"message": {"content": "I see the chart"}}]}),
+        )
+
+    oai_prof = ProviderProfile(
+        base_url="https://openrouter.ai/api/v1",
+        model="anthropic/claude-opus-5.6",
+        session_api_key="sk-or-v1-test",
+    )
+    r2 = asyncio.run(
+        generate_reply("openai_compatible", oai_prof, "sys", "read", [], "en", fake_oai, images=imgs)
+    )
+    assert r2["reply"] == "I see the chart"
+    content = captured_oai["body"]["messages"][-1]["content"]
+    assert content[1]["type"] == "image_url"
+    assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
 def test_list_models_for_openai_compatible() -> None:
     async def fake_fetch(url, method, headers, body, timeout):
         return HttpResult(

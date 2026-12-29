@@ -23,7 +23,30 @@ from .history_store import load_chat_history, save_chat_history
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_HISTORY_BODY_BYTES = 256 * 1024
+MAX_CHAT_IMAGES = 3
+MAX_IMAGE_BASE64_CHARS = 4 * 1024 * 1024
+ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\s()]")
+
+
+def _parse_chat_images(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    images: list[dict[str, str]] = []
+    for item in raw[:MAX_CHAT_IMAGES]:
+        if not isinstance(item, dict):
+            continue
+        mime = str(item.get("mime_type") or "").strip().lower()
+        data = str(item.get("data") or "").strip()
+        if data.startswith("data:") and ";base64," in data:
+            header, data = data.split(";base64,", 1)
+            mime = header[5:].lower()
+        if mime not in ALLOWED_IMAGE_MIMES or not data:
+            continue
+        if len(data) > MAX_IMAGE_BASE64_CHARS:
+            raise ValueError("Ảnh đính kèm quá lớn (tối đa ~3 MB mỗi ảnh).")
+        images.append({"mime_type": mime, "data": data})
+    return images
 from .prompts import (
     VALID_MODES,
     build_system_prompt,
@@ -164,6 +187,13 @@ class ChatHandler(_BaseAIHandler):
                     notebook_context = dict(notebook_context)
                     notebook_context["workspace_files"] = ws_summary
             history = normalize_history(body.get("history"))
+            images = _parse_chat_images(body.get("images"))
+            if not message.strip() and images:
+                message = (
+                    "Hãy đọc và phân tích ảnh chụp màn hình này giúp mình."
+                    if self.store.language == "vi"
+                    else "Please read and analyze this screenshot."
+                )
             language = str(body.get("language") or self.store.language).strip().lower()
             if language not in ("vi", "en"):
                 language = self.store.language
@@ -183,6 +213,7 @@ class ChatHandler(_BaseAIHandler):
                 language=language,
                 http_fetch=self.http_fetch,
                 speed_mode=speed_mode,
+                images=images,
             )
         except ValueError as exc:
             self._write_error_json(400, str(exc))

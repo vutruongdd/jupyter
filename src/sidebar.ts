@@ -2,6 +2,7 @@ import {
   AIMode,
   AISettingsPublic,
   AISpeedMode,
+  ChatImagePayload,
   ChatTurn,
   ContextScope,
   NotebookContext,
@@ -22,17 +23,68 @@ export interface SidebarCallbacks {
   switchToGemini?: () => Promise<AISettingsPublic>;
 }
 
+interface PendingImage extends ChatImagePayload {
+  previewUrl: string;
+}
+
 interface MessageRecord {
   kind: 'user' | 'assistant' | 'error';
   text: string;
   suggestedCode?: string;
   originalCodeSnapshot?: string;
   meta?: string;
+  imagePreviews?: string[];
 }
 
 const STORAGE_PREFIX = 'jain_chat_v1::';
 const MAX_STORED_MESSAGES = 60;
 const MAX_STORED_HISTORY = 20;
+const MAX_PENDING_IMAGES = 3;
+
+function readAndResizeImage(file: File): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Không đọc được ảnh từ clipboard.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('Định dạng ảnh không hợp lệ.'));
+      img.onload = () => {
+        const maxDim = 1280;
+        let { width, height } = img;
+        const needsResize = width > maxDim || height > maxDim;
+        if (needsResize) {
+          const scale = maxDim / Math.max(width, height);
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          const [header, b64] = dataUrl.split(';base64,');
+          resolve({
+            mime_type: header.slice(5) || file.type || 'image/png',
+            data: b64 || '',
+            previewUrl: dataUrl
+          });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const preferJpeg = file.size > 350 * 1024 || needsResize;
+        const outMime = preferJpeg ? 'image/jpeg' : file.type === 'image/webp' ? 'image/webp' : 'image/png';
+        const outUrl = preferJpeg
+          ? canvas.toDataURL('image/jpeg', 0.85)
+          : canvas.toDataURL(outMime);
+        const b64 = outUrl.split(';base64,')[1] || '';
+        resolve({ mime_type: outMime, data: b64, previewUrl: outUrl });
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export class AISidebar {
   readonly node: HTMLElement;
@@ -44,12 +96,14 @@ export class AISidebar {
   private _settings: AISettingsPublic | null = null;
   private _history: ChatTurn[] = [];
   private _messages: MessageRecord[] = [];
+  private _pendingImages: PendingImage[] = [];
   private _callbacks: SidebarCallbacks;
 
   private _statusBadge!: HTMLSpanElement;
   private _scopeSelect!: HTMLSelectElement;
   private _speedSelect!: HTMLSelectElement;
   private _messagesEl!: HTMLDivElement;
+  private _imagePreviewBar!: HTMLDivElement;
   private _textarea!: HTMLTextAreaElement;
   private _sendBtn!: HTMLButtonElement;
   private _uploadBtn!: HTMLButtonElement;
@@ -136,6 +190,13 @@ export class AISidebar {
   private async _pushServerChat(notebookKey: string): Promise<void> {
     const persistableMessages = this._messages
       .filter(m => m.kind === 'user' || m.kind === 'assistant')
+      .map(({ kind, text, suggestedCode, originalCodeSnapshot, meta }) => ({
+        kind,
+        text,
+        ...(suggestedCode ? { suggestedCode } : {}),
+        ...(originalCodeSnapshot ? { originalCodeSnapshot } : {}),
+        ...(meta ? { meta } : {})
+      }))
       .slice(-MAX_STORED_MESSAGES);
     try {
       await saveChatHistory(
@@ -325,14 +386,59 @@ export class AISidebar {
     // Composer
     const composer = document.createElement('div');
     composer.className = 'jain-composer';
+    this._imagePreviewBar = document.createElement('div');
+    this._imagePreviewBar.className = 'jain-image-strip';
+    this._imagePreviewBar.style.display = 'none';
+
     this._textarea = document.createElement('textarea');
     this._textarea.className = 'jain-textarea';
     this._textarea.placeholder =
-      'Hỏi AI hoặc mô tả code cần viết... (Enter để gửi, Shift+Enter xuống dòng)';
+      'Hỏi AI hoặc Ctrl+V dán ảnh chụp màn hình... (Enter gửi, Shift+Enter xuống dòng)';
     this._textarea.addEventListener('keydown', ev => {
       if (ev.key === 'Enter' && !ev.shiftKey) {
         ev.preventDefault();
         void this._submitFromTextarea();
+      }
+    });
+    this._textarea.addEventListener('paste', ev => {
+      const items = ev.clipboardData?.items;
+      if (!items) {
+        return;
+      }
+      const imageFiles: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) {
+            imageFiles.push(f);
+          }
+        }
+      }
+      if (imageFiles.length > 0) {
+        ev.preventDefault();
+        void this._addImages(imageFiles);
+      }
+    });
+    composer.addEventListener('dragover', ev => {
+      if (ev.dataTransfer?.types.includes('Files')) {
+        ev.preventDefault();
+      }
+    });
+    composer.addEventListener('drop', ev => {
+      const files = ev.dataTransfer?.files;
+      if (!files || files.length === 0) {
+        return;
+      }
+      const imgs: File[] = [];
+      for (let i = 0; i < files.length; i++) {
+        if (files[i].type.startsWith('image/')) {
+          imgs.push(files[i]);
+        }
+      }
+      if (imgs.length > 0) {
+        ev.preventDefault();
+        void this._addImages(imgs);
       }
     });
 
@@ -373,7 +479,7 @@ export class AISidebar {
       void this._submitFromTextarea();
     });
     footer.append(leftActions, this._sendBtn);
-    composer.append(this._textarea, footer);
+    composer.append(this._imagePreviewBar, this._textarea, footer);
 
     this.node.append(
       header,
@@ -446,9 +552,60 @@ export class AISidebar {
     }
   }
 
+  private async _addImages(files: File[]): Promise<void> {
+    const remaining = MAX_PENDING_IMAGES - this._pendingImages.length;
+    if (remaining <= 0) {
+      this.showNotice(
+        'error',
+        `Tối đa ${MAX_PENDING_IMAGES} ảnh cho mỗi tin nhắn.`
+      );
+      return;
+    }
+    for (const file of files.slice(0, remaining)) {
+      try {
+        const prepared = await readAndResizeImage(file);
+        this._pendingImages.push(prepared);
+      } catch (err) {
+        this.showNotice(
+          'error',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+    this._renderPendingImages();
+    this._textarea.focus();
+  }
+
+  private _renderPendingImages(): void {
+    this._imagePreviewBar.innerHTML = '';
+    if (this._pendingImages.length === 0) {
+      this._imagePreviewBar.style.display = 'none';
+      return;
+    }
+    this._imagePreviewBar.style.display = 'flex';
+    this._pendingImages.forEach((img, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'jain-image-thumb';
+      const el = document.createElement('img');
+      el.src = img.previewUrl;
+      el.alt = `Ảnh ${idx + 1}`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'jain-image-remove';
+      rm.title = 'Gỡ ảnh';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        this._pendingImages.splice(idx, 1);
+        this._renderPendingImages();
+      });
+      wrap.append(el, rm);
+      this._imagePreviewBar.appendChild(wrap);
+    });
+  }
+
   private async _submitFromTextarea(): Promise<void> {
     const text = this._textarea.value.trim();
-    if (!text) {
+    if (!text && this._pendingImages.length === 0) {
       return;
     }
     this._textarea.value = '';
@@ -459,19 +616,34 @@ export class AISidebar {
     if (this._busy) {
       return;
     }
+    const attached = this._pendingImages.splice(0, this._pendingImages.length);
+    this._renderPendingImages();
+    const effectiveMsg =
+      message ||
+      (attached.length > 0
+        ? 'Hãy đọc và phân tích ảnh chụp màn hình này giúp mình.'
+        : '');
     const labels: Record<AIMode, string> = {
-      chat: message,
-      generate: message || 'Tạo code cho cell hiện tại',
-      explain: message || 'Giải thích cell hiện tại',
-      fix: message || 'Sửa lỗi cell hiện tại',
-      refactor: message || 'Tối ưu code trong cell hiện tại'
+      chat: effectiveMsg,
+      generate: effectiveMsg || 'Tạo code cho cell hiện tại',
+      explain: effectiveMsg || 'Giải thích cell hiện tại',
+      fix: effectiveMsg || 'Sửa lỗi cell hiện tại',
+      refactor: effectiveMsg || 'Tối ưu code trong cell hiện tại'
     };
 
     const userText = labels[mode];
+    const displayText =
+      attached.length > 0
+        ? `${userText}\n[Đã đính kèm ${attached.length} ảnh]`
+        : userText;
     const originalSnapshot = this._callbacks.getActiveCellSource();
     const context = this._callbacks.getContext(this._scope);
 
-    this._messages.push({ kind: 'user', text: userText });
+    this._messages.push({
+      kind: 'user',
+      text: displayText,
+      imagePreviews: attached.map(a => a.previewUrl)
+    });
     this._busy = true;
     this._sendBtn.disabled = true;
     this._sendBtn.textContent = 'Đang nghĩ...';
@@ -480,14 +652,15 @@ export class AISidebar {
     try {
       const res = await sendChat({
         mode,
-        message,
+        message: effectiveMsg,
         notebook_context: context,
         history: this._history.slice(-10),
         language: this._settings?.language,
-        speed_mode: this._speedMode
+        speed_mode: this._speedMode,
+        images: attached.map(({ mime_type, data }) => ({ mime_type, data }))
       });
 
-      this._history.push({ role: 'user', content: userText });
+      this._history.push({ role: 'user', content: displayText });
       this._history.push({ role: 'assistant', content: res.reply });
       this._messages.push({
         kind: 'assistant',
@@ -527,6 +700,18 @@ export class AISidebar {
     for (const msg of this._messages) {
       const card = document.createElement('div');
       card.className = `jain-msg jain-msg--${msg.kind}`;
+
+      if (msg.imagePreviews && msg.imagePreviews.length > 0) {
+        const imgsRow = document.createElement('div');
+        imgsRow.className = 'jain-msg-images';
+        for (const src of msg.imagePreviews) {
+          const im = document.createElement('img');
+          im.src = src;
+          im.alt = 'Ảnh chụp màn hình';
+          imgsRow.appendChild(im);
+        }
+        card.appendChild(imgsRow);
+      }
 
       const body = document.createElement('div');
       body.className = 'jain-msg-body';

@@ -217,6 +217,11 @@ export function saveChatHistory(
   });
 }
 
+export interface ChatImagePayload {
+  mime_type: string;
+  data: string;
+}
+
 export function sendChat(payload: {
   mode: AIMode;
   message: string;
@@ -224,6 +229,7 @@ export function sendChat(payload: {
   history: ChatTurn[];
   language?: AILanguage;
   speed_mode?: AISpeedMode;
+  images?: ChatImagePayload[];
 }): Promise<ChatResponse> {
   return requestAPI<ChatResponse>('chat', {
     method: 'POST',

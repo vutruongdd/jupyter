@@ -173,6 +173,7 @@ async def call_gemini(
     model_override: str | None = None,
     timeout: float = 30.0,
     speed_mode: str = "fast",
+    images: list[dict[str, str]] | None = None,
 ) -> str:
     api_key, _ = profile.effective_api_key()
     if not api_key:
@@ -188,7 +189,17 @@ async def call_gemini(
     for turn in history:
         role = "model" if turn["role"] == "assistant" else "user"
         contents.append({"role": role, "parts": [{"text": turn["content"]}]})
-    contents.append({"role": "user", "parts": [{"text": user_prompt}]})
+    user_parts: list[dict[str, Any]] = [{"text": user_prompt}]
+    for img in images or []:
+        user_parts.append(
+            {
+                "inline_data": {
+                    "mime_type": img["mime_type"],
+                    "data": img["data"],
+                }
+            }
+        )
+    contents.append({"role": "user", "parts": user_parts})
 
     thinking_level = _SPEED_TO_THINKING_LEVEL.get(speed_mode, "minimal")
     gen_config: dict[str, Any] = {"temperature": 0.2}
@@ -250,6 +261,7 @@ async def call_openai_compatible(
     history: list[dict[str, str]],
     language: str = "vi",
     http_fetch: HttpFetch = default_http_fetch,
+    images: list[dict[str, str]] | None = None,
 ) -> str:
     api_key, _ = profile.effective_api_key()
     is_local = "localhost" in profile.base_url or "127.0.0.1" in profile.base_url
@@ -261,9 +273,16 @@ async def call_openai_compatible(
             status_code=400,
         )
 
-    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
-    messages.append({"role": "user", "content": user_prompt})
+    if images:
+        content_parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+        for img in images:
+            data_url = f"data:{img['mime_type']};base64,{img['data']}"
+            content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        messages.append({"role": "user", "content": content_parts})
+    else:
+        messages.append({"role": "user", "content": user_prompt})
 
     payload = {
         "model": profile.model,
@@ -312,6 +331,7 @@ async def generate_reply(
     http_fetch: HttpFetch = default_http_fetch,
     allow_fallback: bool = True,
     speed_mode: str = "fast",
+    images: list[dict[str, str]] | None = None,
 ) -> dict[str, str]:
     used_model = profile.model
     fallback_from = ""
@@ -337,6 +357,7 @@ async def generate_reply(
                     model_override=candidate,
                     timeout=20.0 if idx == 0 else 15.0,
                     speed_mode=speed_mode,
+                    images=images,
                 )
                 used_model = candidate
                 if idx > 0:
@@ -353,7 +374,7 @@ async def generate_reply(
             raise ProviderError("No Gemini model responded.", status_code=503)
     elif provider == "openai_compatible":
         reply = await call_openai_compatible(
-            profile, system_prompt, user_prompt, history, language, http_fetch
+            profile, system_prompt, user_prompt, history, language, http_fetch, images=images
         )
     else:
         raise ProviderError(f"Unsupported provider: {provider}", status_code=400)
