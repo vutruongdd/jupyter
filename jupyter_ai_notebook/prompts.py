@@ -57,6 +57,10 @@ def format_notebook_context(notebook_context: dict[str, Any] | None) -> str:
     if isinstance(notebook_name, str) and notebook_name.strip():
         sections.append(f"Notebook: {notebook_name.strip()}")
 
+    workspace_files = notebook_context.get("workspace_files")
+    if isinstance(workspace_files, str) and workspace_files.strip():
+        sections.append(_sanitize_text(workspace_files.strip(), 2_600))
+
     recent_cells = notebook_context.get("recent_cells")
     if isinstance(recent_cells, list):
         for idx, cell in enumerate(recent_cells):
@@ -87,6 +91,9 @@ def build_system_prompt(mode: str, language: str = "vi") -> str:
         "You are an AI coding tutor embedded inside Jupyter Notebook 7 helping a student practice Python, "
         "data science, and machine learning.\n"
         f"{lang_line}\n"
+        "If 'Workspace data files' are provided in the context, those files ALREADY exist in the same folder "
+        "as the notebook — use their exact filenames, sheet names, and column names in your Python code "
+        "(e.g. pd.read_csv('file.csv') or pd.read_excel('file.xlsx')).\n"
         "When proposing Python code to put into a cell, always wrap the complete runnable cell code inside "
         "a single ```python ... ``` fenced block so the user can preview and apply it cleanly."
     )

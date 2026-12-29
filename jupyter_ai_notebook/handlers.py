@@ -10,6 +10,7 @@ from jupyter_server.utils import url_path_join
 from tornado import web
 
 from .config_store import ConfigStore
+from .data_context import build_workspace_files_summary
 from .prompts import (
     VALID_MODES,
     build_system_prompt,
@@ -135,6 +136,20 @@ class ChatHandler(_BaseAIHandler):
                 raise ValueError(f"Unsupported mode: {mode}")
             message = str(body.get("message") or "")
             notebook_context = body.get("notebook_context")
+            if isinstance(notebook_context, dict):
+                cm = self.settings.get("contents_manager")
+                root_dir = getattr(cm, "root_dir", None) or self.settings.get("server_root_dir")
+                active_src = ""
+                if isinstance(notebook_context.get("active_cell"), dict):
+                    active_src = str(notebook_context["active_cell"].get("source") or "")
+                ws_summary = build_workspace_files_summary(
+                    root_dir=root_dir,
+                    notebook_name=str(notebook_context.get("notebook_name") or ""),
+                    query_hint=f"{message}\n{active_src}",
+                )
+                if ws_summary:
+                    notebook_context = dict(notebook_context)
+                    notebook_context["workspace_files"] = ws_summary
             history = normalize_history(body.get("history"))
             language = str(body.get("language") or self.store.language).strip().lower()
             if language not in ("vi", "en"):
