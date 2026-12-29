@@ -64,6 +64,7 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
             disable_check_xsrf=False,
             allow_unauthenticated_access=True,
             server_root_dir=self._tmpdir.name,
+            jupyter_ai_notebook_chats_dir=str(Path(self._tmpdir.name) / "chats"),
             jupyter_ai_notebook_config=store,
             jupyter_ai_notebook_http_fetch=fake_fetch,
         )
@@ -212,3 +213,43 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
         ).encode("utf-8")
         bad_resp = self.fetch("/jupyter-ai-notebook/upload", method="POST", body=bad_body, headers=headers)
         assert bad_resp.code == 400
+
+    def test_history_sync_roundtrip_and_clear(self) -> None:
+        headers = self._xsrf_headers()
+        save = self.fetch(
+            "/jupyter-ai-notebook/history",
+            method="POST",
+            body=json.dumps(
+                {
+                    "notebook": "welcome.ipynb",
+                    "messages": [
+                        {"kind": "user", "text": "alo"},
+                        {"kind": "assistant", "text": "Chào bạn!", "meta": "gemini-3.5-flash-lite"},
+                        {"kind": "error", "text": "should be dropped"},
+                    ],
+                    "history": [
+                        {"role": "user", "content": "alo"},
+                        {"role": "assistant", "content": "Chào bạn!"},
+                    ],
+                }
+            ),
+            headers=headers,
+        )
+        assert save.code == 200
+        assert json.loads(save.body)["count"] == 2
+
+        loaded = self.fetch("/jupyter-ai-notebook/history?notebook=welcome.ipynb")
+        assert loaded.code == 200
+        data = json.loads(loaded.body)
+        assert len(data["messages"]) == 2
+        assert data["messages"][1]["text"] == "Chào bạn!"
+
+        cleared = self.fetch(
+            "/jupyter-ai-notebook/history",
+            method="POST",
+            body=json.dumps({"notebook": "welcome.ipynb", "messages": [], "history": []}),
+            headers=headers,
+        )
+        assert cleared.code == 200
+        after = json.loads(self.fetch("/jupyter-ai-notebook/history?notebook=welcome.ipynb").body)
+        assert after["messages"] == []

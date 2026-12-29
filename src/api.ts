@@ -174,6 +174,49 @@ export function uploadDataFile(
   });
 }
 
+export interface SyncedChatResponse {
+  notebook: string;
+  messages: Array<{
+    kind: 'user' | 'assistant';
+    text: string;
+    suggestedCode?: string;
+    originalCodeSnapshot?: string;
+    meta?: string;
+  }>;
+  history: ChatTurn[];
+}
+
+export function getChatHistory(
+  notebookName: string
+): Promise<SyncedChatResponse> {
+  const q = encodeURIComponent(notebookName || 'default');
+  return requestAPI<SyncedChatResponse>(`history?notebook=${q}`, {
+    method: 'GET'
+  });
+}
+
+export function saveChatHistory(
+  notebookName: string,
+  messages: Array<{
+    kind: 'user' | 'assistant' | 'error';
+    text: string;
+    suggestedCode?: string;
+    originalCodeSnapshot?: string;
+    meta?: string;
+  }>,
+  history: ChatTurn[]
+): Promise<{ ok: boolean; count: number }> {
+  return requestAPI<{ ok: boolean; count: number }>('history', {
+    method: 'POST',
+    body: JSON.stringify({
+      notebook: notebookName || 'default',
+      messages,
+      history
+    }),
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
 export function sendChat(payload: {
   mode: AIMode;
   message: string;

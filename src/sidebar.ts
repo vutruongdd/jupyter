@@ -5,6 +5,8 @@ import {
   ChatTurn,
   ContextScope,
   NotebookContext,
+  getChatHistory,
+  saveChatHistory,
   sendChat,
   uploadDataFile
 } from './api';
@@ -89,6 +91,61 @@ export class AISidebar {
     this._notebookKey = next;
     this._loadChat();
     this._renderMessages();
+    void this._syncChatFromServer(next);
+  }
+
+  private async _syncChatFromServer(notebookKey: string): Promise<void> {
+    try {
+      const remote = await getChatHistory(notebookKey);
+      if (this._notebookKey !== notebookKey) {
+        return;
+      }
+      if (remote.messages.length > 0) {
+        this._messages = remote.messages.slice(-MAX_STORED_MESSAGES);
+        this._history = remote.history.slice(-MAX_STORED_HISTORY);
+        this._writeLocalChat();
+        this._renderMessages();
+      } else if (this._messages.some(m => m.kind === 'user' || m.kind === 'assistant')) {
+        // Server restarted and wiped disk: push browser cache back up to server
+        void this._pushServerChat(notebookKey);
+      }
+    } catch {
+      /* Offline or unauthenticated — keep local cache cleanly */
+    }
+  }
+
+  private _writeLocalChat(): void {
+    try {
+      const persistableMessages = this._messages
+        .filter(m => m.kind === 'user' || m.kind === 'assistant')
+        .slice(-MAX_STORED_MESSAGES);
+      if (persistableMessages.length === 0) {
+        window.localStorage?.removeItem(this._storageKey());
+        return;
+      }
+      const payload = {
+        messages: persistableMessages,
+        history: this._history.slice(-MAX_STORED_HISTORY)
+      };
+      window.localStorage?.setItem(this._storageKey(), JSON.stringify(payload));
+    } catch {
+      /* Ignore storage quota or private-mode errors */
+    }
+  }
+
+  private async _pushServerChat(notebookKey: string): Promise<void> {
+    const persistableMessages = this._messages
+      .filter(m => m.kind === 'user' || m.kind === 'assistant')
+      .slice(-MAX_STORED_MESSAGES);
+    try {
+      await saveChatHistory(
+        notebookKey,
+        persistableMessages,
+        this._history.slice(-MAX_STORED_HISTORY)
+      );
+    } catch {
+      /* Ignore transient sync failures */
+    }
   }
 
   private _storageKey(): string {
@@ -117,22 +174,8 @@ export class AISidebar {
   }
 
   private _saveChat(): void {
-    try {
-      const persistableMessages = this._messages
-        .filter(m => m.kind === 'user' || m.kind === 'assistant')
-        .slice(-MAX_STORED_MESSAGES);
-      if (persistableMessages.length === 0) {
-        window.localStorage?.removeItem(this._storageKey());
-        return;
-      }
-      const payload = {
-        messages: persistableMessages,
-        history: this._history.slice(-MAX_STORED_HISTORY)
-      };
-      window.localStorage?.setItem(this._storageKey(), JSON.stringify(payload));
-    } catch {
-      /* Ignore storage quota or private-mode errors */
-    }
+    this._writeLocalChat();
+    void this._pushServerChat(this._notebookKey);
   }
 
   showNotice(kind: 'assistant' | 'error', text: string): void {
