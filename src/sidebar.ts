@@ -92,6 +92,7 @@ export class AISidebar {
   private _busy = false;
   private _scope: ContextScope = 'selected';
   private _speedMode: AISpeedMode = 'fast';
+  private _username = '';
   private _notebookKey = 'default';
   private _settings: AISettingsPublic | null = null;
   private _history: ChatTurn[] = [];
@@ -99,6 +100,8 @@ export class AISidebar {
   private _pendingImages: PendingImage[] = [];
   private _callbacks: SidebarCallbacks;
 
+  private _userBadge!: HTMLSpanElement;
+  private _logoutBtn!: HTMLButtonElement;
   private _statusBadge!: HTMLSpanElement;
   private _scopeSelect!: HTMLSelectElement;
   private _speedSelect!: HTMLSelectElement;
@@ -133,6 +136,22 @@ export class AISidebar {
     if (settings.speed_mode) {
       this._speedMode = settings.speed_mode;
       this._speedSelect.value = settings.speed_mode;
+    }
+    const nextUser = (settings.username || '').trim();
+    const userChanged = nextUser !== this._username;
+    this._username = nextUser;
+    if (this._username) {
+      this._userBadge.textContent = `👤 ${this._username}`;
+      this._userBadge.style.display = 'inline-block';
+      this._logoutBtn.style.display = 'inline-block';
+    } else {
+      this._userBadge.style.display = 'none';
+      this._logoutBtn.style.display = 'none';
+    }
+    if (userChanged) {
+      this._loadChat();
+      this._renderMessages();
+      void this._syncChatFromServer(this._notebookKey);
     }
     this._updateStatusBadge();
   }
@@ -210,7 +229,10 @@ export class AISidebar {
   }
 
   private _storageKey(): string {
-    return `${STORAGE_PREFIX}${this._notebookKey}`;
+    const scope = this._username
+      ? `${this._username}::${this._notebookKey}`
+      : this._notebookKey;
+    return `${STORAGE_PREFIX}${scope}`;
   }
 
   private _loadChat(): void {
@@ -269,10 +291,25 @@ export class AISidebar {
     header.className = 'jain-header';
     const title = document.createElement('div');
     title.className = 'jain-title';
-    title.textContent = '✨ AI Assistant';
+    const titleText = document.createElement('span');
+    titleText.textContent = '✨ AI Assistant';
+    this._userBadge = document.createElement('span');
+    this._userBadge.className = 'jain-user-pill';
+    this._userBadge.style.display = 'none';
+    title.append(titleText, this._userBadge);
 
     const headerActions = document.createElement('div');
     headerActions.className = 'jain-header-actions';
+
+    this._logoutBtn = document.createElement('button');
+    this._logoutBtn.type = 'button';
+    this._logoutBtn.className = 'jain-icon-btn';
+    this._logoutBtn.title = 'Đăng xuất tài khoản';
+    this._logoutBtn.textContent = '↪';
+    this._logoutBtn.style.display = 'none';
+    this._logoutBtn.addEventListener('click', () => {
+      window.location.href = '/logout';
+    });
 
     const clearChatBtn = document.createElement('button');
     clearChatBtn.type = 'button';
@@ -300,7 +337,7 @@ export class AISidebar {
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => this.setOpen(false));
 
-    headerActions.append(clearChatBtn, settingsBtn, closeBtn);
+    headerActions.append(clearChatBtn, settingsBtn, this._logoutBtn, closeBtn);
     header.append(title, headerActions);
 
     // Status + context bar

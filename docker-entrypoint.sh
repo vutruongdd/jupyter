@@ -6,14 +6,20 @@ NOTEBOOK_DIR="${NOTEBOOK_DIR:-/home/user/notebooks}"
 mkdir -p "$NOTEBOOK_DIR"
 
 # Refuse to expose an unauthenticated Python execution server on 0.0.0.0
-if [[ -z "${JUPYTER_PASSWORD:-}" && -z "${JUPYTER_TOKEN:-}" ]]; then
-  echo "ERROR: You must set JUPYTER_PASSWORD or JUPYTER_TOKEN before running online." >&2
-  echo "On Hugging Face Spaces: Settings -> Variables and secrets -> New secret." >&2
+if [[ -z "${JUPYTER_USERS:-}" && -z "${JUPYTER_PASSWORD:-}" && -z "${JUPYTER_TOKEN:-}" ]]; then
+  echo "ERROR: Set JUPYTER_USERS (multi-user) or JUPYTER_PASSWORD / JUPYTER_TOKEN (single-user) before running online." >&2
   exit 1
 fi
 
 AUTH_ARGS=()
-if [[ -n "${JUPYTER_PASSWORD:-}" ]]; then
+if [[ -n "${JUPYTER_USERS:-}" ]]; then
+  echo "Starting in MULTI-USER mode (separate folder, AI settings & chat history per account)."
+  AUTH_ARGS+=(
+    "--ServerApp.identity_provider_class=jupyter_ai_notebook.auth.MultiUserIdentityProvider"
+    "--ServerApp.contents_manager_class=jupyter_ai_notebook.auth.PerUserContentsManager"
+    "--ServerApp.kernel_manager_class=jupyter_ai_notebook.auth.PerUserMappingKernelManager"
+  )
+elif [[ -n "${JUPYTER_PASSWORD:-}" ]]; then
   HASHED_PASSWORD="$(python -c 'import os; from jupyter_server.auth import passwd; print(passwd(os.environ["JUPYTER_PASSWORD"]))')"
   AUTH_ARGS+=(
     "--IdentityProvider.hashed_password=${HASHED_PASSWORD}"
@@ -23,8 +29,8 @@ else
   AUTH_ARGS+=("--IdentityProvider.token=${JUPYTER_TOKEN}")
 fi
 
-# Create a tiny welcome notebook once if directory is empty
-if [[ -z "$(ls -A "$NOTEBOOK_DIR" 2>/dev/null || true)" ]]; then
+# Create a welcome notebook in single-user mode when directory is empty
+if [[ -z "${JUPYTER_USERS:-}" && -z "$(ls -A "$NOTEBOOK_DIR" 2>/dev/null || true)" ]]; then
   python - <<'PY'
 import json
 from pathlib import Path
@@ -39,7 +45,7 @@ welcome = {
                 "\n",
                 "- Bấm nút **`✨ AI`** trên thanh công cụ (hoặc **`Alt+A`**) để mở trợ lý AI.\n",
                 "- Bấm **`⚙`** trong panel AI để chọn **Gemini**, **OpenAI** hoặc **Ollama** (nếu đã cấu hình Secret thì dùng ngay!).\n",
-                "- **Thư viện cài sẵn:** `numpy`, `pandas`, `matplotlib`, `scipy`, `scikit-learn`, `seaborn`, `plotly`, `networkx`, `wordcloud`, `statsmodels`, `openpyxl` (AI tự động đọc tên file, cột & 3 dòng mẫu của CSV/Excel bạn upload cùng thư mục!).\n",
+                "- **Thư viện cài sẵn:** `numpy`, `pandas`, `matplotlib`, `scipy`, `scikit-learn`, `seaborn`, `plotly`, `networkx`, `wordcloud`, `statsmodels`, `openpyxl`, `pypdf`.\n",
                 "- **Lưu ý:** Khi xong buổi thực hành trên server miễn phí, nhớ vào **File → Download** để lưu file `.ipynb` về máy / Google Drive."
             ],
         },
@@ -74,15 +80,19 @@ Path("/home/user/notebooks/welcome.ipynb").write_text(
 PY
 fi
 
-# Derive a stable cookie secret from the configured password/token so open browser
-# tabs do not hit HTTP 403 stale-session errors after container restarts/redeploys.
+# Derive a stable cookie secret so open browser tabs do not hit HTTP 403 after restarts
 COOKIE_SECRET_FILE="/home/user/.jupyter/cookie_secret"
 mkdir -p /home/user/.jupyter
 python - <<'PY'
 import hashlib, os
 from pathlib import Path
 
-secret_src = os.environ.get("JUPYTER_PASSWORD") or os.environ.get("JUPYTER_TOKEN") or ""
+secret_src = (
+    os.environ.get("JUPYTER_USERS")
+    or os.environ.get("JUPYTER_PASSWORD")
+    or os.environ.get("JUPYTER_TOKEN")
+    or ""
+)
 digest = hashlib.sha256(f"jupyter-ai-notebook:{secret_src}".encode("utf-8")).digest()
 p = Path("/home/user/.jupyter/cookie_secret")
 p.write_bytes(digest)

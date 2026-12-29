@@ -20,6 +20,8 @@ export interface AISettingsPublic {
   language: AILanguage;
   speed_mode: AISpeedMode;
   persist: boolean;
+  username?: string;
+  multi_user?: boolean;
   profiles: Record<AIProviderName, ProviderProfilePublic>;
 }
 

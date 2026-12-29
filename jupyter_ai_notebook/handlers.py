@@ -11,6 +11,7 @@ from jupyter_server.base.handlers import APIHandler
 from jupyter_server.utils import url_path_join
 from tornado import web
 
+from .auth import get_current_username, is_multi_user_enabled, resolve_user_root_dir
 from .config_store import ConfigStore
 from .data_context import (
     BLOCKED_EXTENSIONS,
@@ -58,7 +59,36 @@ from .providers import ProviderError, default_http_fetch, generate_reply, list_m
 
 class _BaseAIHandler(APIHandler):
     @property
+    def current_username(self) -> str:
+        uname = get_current_username()
+        if uname:
+            return uname
+        user = getattr(self, "current_user", None)
+        if is_multi_user_enabled() and user is not None:
+            raw = getattr(user, "username", "")
+            if raw and raw != "anonymous":
+                return str(raw)
+        return ""
+
+    @property
+    def user_root_dir(self) -> str | None:
+        cm = self.settings.get("contents_manager")
+        base_root = getattr(cm, "root_dir", None) or self.settings.get("server_root_dir")
+        return resolve_user_root_dir(base_root, self.current_username)
+
+    @property
+    def user_chat_key_prefix(self) -> str:
+        uname = self.current_username
+        return f"{uname}::" if uname else ""
+
+    @property
     def store(self) -> ConfigStore:
+        uname = self.current_username
+        if uname:
+            configs = self.settings.setdefault("jupyter_ai_notebook_configs", {})
+            if uname not in configs:
+                configs[uname] = ConfigStore()
+            return configs[uname]
         store = self.settings.get("jupyter_ai_notebook_config")
         if store is None:
             store = ConfigStore()
@@ -83,9 +113,15 @@ class _BaseAIHandler(APIHandler):
 
 
 class SettingsHandler(_BaseAIHandler):
+    def _public_with_user(self, data: dict[str, Any]) -> dict[str, Any]:
+        out = dict(data)
+        out["username"] = self.current_username
+        out["multi_user"] = bool(self.current_username) or is_multi_user_enabled()
+        return out
+
     @web.authenticated
     def get(self) -> None:
-        self.finish(json.dumps(self.store.to_public_dict(), ensure_ascii=False))
+        self.finish(json.dumps(self._public_with_user(self.store.to_public_dict()), ensure_ascii=False))
 
     @web.authenticated
     def post(self) -> None:
@@ -95,7 +131,7 @@ class SettingsHandler(_BaseAIHandler):
         except ValueError as exc:
             self._write_error_json(400, str(exc))
             return
-        self.finish(json.dumps(updated, ensure_ascii=False))
+        self.finish(json.dumps(self._public_with_user(updated), ensure_ascii=False))
 
 
 class SettingsTestHandler(_BaseAIHandler):
@@ -173,8 +209,7 @@ class ChatHandler(_BaseAIHandler):
             message = str(body.get("message") or "")
             notebook_context = body.get("notebook_context")
             if isinstance(notebook_context, dict):
-                cm = self.settings.get("contents_manager")
-                root_dir = getattr(cm, "root_dir", None) or self.settings.get("server_root_dir")
+                root_dir = self.user_root_dir
                 active_src = ""
                 if isinstance(notebook_context.get("active_cell"), dict):
                     active_src = str(notebook_context["active_cell"].get("source") or "")
@@ -260,8 +295,7 @@ class UploadHandler(_BaseAIHandler):
             )
             return
 
-        cm = self.settings.get("contents_manager")
-        root_dir = getattr(cm, "root_dir", None) or self.settings.get("server_root_dir")
+        root_dir = self.user_root_dir
         notebook_name = self.get_body_argument("notebook_name", default="")
         target_dir = _safe_notebook_dir(root_dir, notebook_name)
         if target_dir is None:
@@ -304,7 +338,9 @@ class HistoryHandler(_BaseAIHandler):
     @web.authenticated
     async def get(self) -> None:
         notebook = self.get_query_argument("notebook", default="default")
-        data = await load_chat_history(self.settings, notebook, self.http_fetch)
+        scoped_key = f"{self.user_chat_key_prefix}{notebook}"
+        data = await load_chat_history(self.settings, scoped_key, self.http_fetch)
+        data["notebook"] = notebook
         self.finish(json.dumps(data, ensure_ascii=False))
 
     @web.authenticated
@@ -319,10 +355,11 @@ class HistoryHandler(_BaseAIHandler):
             return
 
         notebook = str(body.get("notebook") or "default").strip() or "default"
+        scoped_key = f"{self.user_chat_key_prefix}{notebook}"
         try:
             result = await save_chat_history(
                 self.settings,
-                notebook,
+                scoped_key,
                 body.get("messages"),
                 body.get("history"),
                 self.http_fetch,
