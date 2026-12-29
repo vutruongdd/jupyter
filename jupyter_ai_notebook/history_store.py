@@ -21,8 +21,8 @@ from typing import Any
 from .prompts import normalize_history
 from .providers import HttpFetch, default_http_fetch
 
-MAX_SYNC_MESSAGES = 60
-MAX_SYNC_TURNS = 20
+MAX_SYNC_MESSAGES = 120
+MAX_SYNC_TURNS = 24
 GITHUB_API_BASE = "https://api.github.com"
 
 

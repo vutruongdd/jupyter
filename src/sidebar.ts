@@ -42,8 +42,9 @@ interface MessageRecord {
 }
 
 const STORAGE_PREFIX = 'jain_chat_v1::';
-const MAX_STORED_MESSAGES = 60;
-const MAX_STORED_HISTORY = 20;
+const GLOBAL_CHAT_KEY = '__global__';
+const MAX_STORED_MESSAGES = 120;
+const MAX_STORED_HISTORY = 24;
 const MAX_PENDING_IMAGES = 3;
 
 function readAndResizeImage(file: File): Promise<PendingImage> {
@@ -98,7 +99,6 @@ export class AISidebar {
   private _scope: ContextScope = 'selected';
   private _speedMode: AISpeedMode = 'fast';
   private _username = '';
-  private _notebookKey = 'default';
   private _settings: AISettingsPublic | null = null;
   private _history: ChatTurn[] = [];
   private _messages: MessageRecord[] = [];
@@ -129,7 +129,9 @@ export class AISidebar {
     this.node.className = 'jain-drawer jain-drawer--closed';
     this.node.setAttribute('aria-label', 'AI Assistant');
     this._build();
+    this._loadChat();
     this._renderMessages();
+    void this._syncChatFromServer(GLOBAL_CHAT_KEY);
   }
 
   get isOpen(): boolean {
@@ -156,26 +158,21 @@ export class AISidebar {
     if (userChanged) {
       this._loadChat();
       this._renderMessages();
-      void this._syncChatFromServer(this._notebookKey);
+      void this._syncChatFromServer(GLOBAL_CHAT_KEY);
     }
     this._updateStatusBadge();
   }
 
-  setNotebookKey(path: string): void {
-    const next = (path || '').trim() || 'default';
-    if (next === this._notebookKey) {
-      return;
-    }
-    this._notebookKey = next;
-    this._loadChat();
-    this._renderMessages();
-    void this._syncChatFromServer(next);
+  setNotebookKey(_path: string): void {
+    // Chat history is now unified across all notebooks for this user/session.
   }
 
-  private async _syncChatFromServer(notebookKey: string): Promise<void> {
+  private async _syncChatFromServer(chatKey: string): Promise<void> {
+    const syncKey = chatKey || GLOBAL_CHAT_KEY;
+    const expectedUser = this._username;
     try {
-      const remote = await getChatHistory(notebookKey);
-      if (this._notebookKey !== notebookKey) {
+      const remote = await getChatHistory(syncKey);
+      if (this._username !== expectedUser) {
         return;
       }
       if (remote.messages.length > 0) {
@@ -185,7 +182,7 @@ export class AISidebar {
         this._renderMessages();
       } else if (this._messages.some(m => m.kind === 'user' || m.kind === 'assistant')) {
         // Server restarted and wiped disk: push browser cache back up to server
-        void this._pushServerChat(notebookKey);
+        void this._pushServerChat(syncKey);
       }
     } catch {
       /* Offline or unauthenticated — keep local cache cleanly */
@@ -235,8 +232,8 @@ export class AISidebar {
 
   private _storageKey(): string {
     const scope = this._username
-      ? `${this._username}::${this._notebookKey}`
-      : this._notebookKey;
+      ? `${this._username}::${GLOBAL_CHAT_KEY}`
+      : GLOBAL_CHAT_KEY;
     return `${STORAGE_PREFIX}${scope}`;
   }
 
@@ -244,6 +241,40 @@ export class AISidebar {
     try {
       const raw = window.localStorage?.getItem(this._storageKey());
       if (!raw) {
+        // One-time migration: carry over the most recent legacy per-notebook chat if present
+        let bestParsed: any = null;
+        let bestLen = 0;
+        const prefix = this._username
+          ? `${STORAGE_PREFIX}${this._username}::`
+          : STORAGE_PREFIX;
+        for (let i = 0; i < (window.localStorage?.length || 0); i++) {
+          const k = window.localStorage.key(i);
+          if (!k || !k.startsWith(prefix) || k === this._storageKey()) {
+            continue;
+          }
+          const candidateRaw = window.localStorage.getItem(k);
+          if (!candidateRaw) {
+            continue;
+          }
+          try {
+            const p = JSON.parse(candidateRaw);
+            const len = Array.isArray(p?.messages) ? p.messages.length : 0;
+            if (len > bestLen) {
+              bestLen = len;
+              bestParsed = p;
+            }
+          } catch {
+            /* ignore malformed legacy entry */
+          }
+        }
+        if (bestParsed) {
+          this._messages = bestParsed.messages.slice(-MAX_STORED_MESSAGES);
+          this._history = Array.isArray(bestParsed.history)
+            ? bestParsed.history.slice(-MAX_STORED_HISTORY)
+            : [];
+          this._writeLocalChat();
+          return;
+        }
         this._messages = [];
         this._history = [];
         return;
@@ -263,7 +294,7 @@ export class AISidebar {
 
   private _saveChat(): void {
     this._writeLocalChat();
-    void this._pushServerChat(this._notebookKey);
+    void this._pushServerChat(GLOBAL_CHAT_KEY);
   }
 
   showNotice(kind: 'assistant' | 'error', text: string): void {
@@ -361,6 +392,21 @@ export class AISidebar {
     clearChatBtn.addEventListener('click', () => {
       this._history = [];
       this._messages = [];
+      try {
+        const prefix = this._username
+          ? `${STORAGE_PREFIX}${this._username}::`
+          : STORAGE_PREFIX;
+        const toRemove: string[] = [];
+        for (let i = 0; i < (window.localStorage?.length || 0); i++) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(prefix)) {
+            toRemove.push(k);
+          }
+        }
+        toRemove.forEach(k => window.localStorage.removeItem(k));
+      } catch {
+        /* ignore */
+      }
       this._saveChat();
       this._renderMessages();
     });
