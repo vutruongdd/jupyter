@@ -38,6 +38,30 @@ def test_blocks_path_traversal_outside_root(tmp_path: Path) -> None:
         secret_dir.rmdir()
 
 
+def test_previews_python_docx_and_zip_files(tmp_path: Path) -> None:
+    import zipfile
+
+    (tmp_path / "helper.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    zip_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("data.csv", "x,y\n1,2\n")
+    docx_path = tmp_path / "report.docx"
+    with zipfile.ZipFile(docx_path, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>Bao cao thuc hanh Python</w:t></w:r></w:p></w:body></w:document>",
+        )
+
+    summary = build_workspace_files_summary(tmp_path, "main.ipynb", "report helper bundle")
+    assert "helper.py" in summary
+    assert "def add(a, b)" in summary
+    assert "report.docx" in summary
+    assert "Bao cao thuc hanh Python" in summary
+    assert "bundle.zip" in summary
+    assert "data.csv" in summary
+
+
 def test_format_notebook_context_includes_workspace_files() -> None:
     ctx = {
         "scope": "selected",

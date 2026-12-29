@@ -343,7 +343,6 @@ export class AISidebar {
     leftActions.className = 'jain-row';
     this._fileInput = document.createElement('input');
     this._fileInput.type = 'file';
-    this._fileInput.accept = '.csv,.tsv,.xlsx,.xls,.json,.txt,.parquet';
     this._fileInput.style.display = 'none';
     this._fileInput.addEventListener('change', () => {
       const file = this._fileInput.files?.[0];
@@ -356,7 +355,8 @@ export class AISidebar {
     this._uploadBtn = document.createElement('button');
     this._uploadBtn.type = 'button';
     this._uploadBtn.className = 'jain-btn';
-    this._uploadBtn.title = 'Tải file CSV / Excel / JSON lên cho AI đọc (tối đa 25 MB)';
+    this._uploadBtn.title =
+      'Tải file lên cho AI đọc: CSV, Excel, PDF, DOCX, TXT, MD, PY, IPYNB, JSON, ảnh, ZIP... (tối đa 25 MB)';
     this._uploadBtn.textContent = '📎 Tải file';
     this._uploadBtn.addEventListener('click', () => {
       this._fileInput.click();
@@ -420,8 +420,8 @@ export class AISidebar {
       const res = await uploadDataFile(file, nbName);
       this._messages.push({
         kind: 'assistant',
-        text: `📎 Đã tải lên **\`${res.filename}\`** (${res.size_label}) vào cùng thư mục với notebook!\n\nBạn có thể hỏi ngay để AI đọc, phân tích hoặc vẽ biểu đồ từ file này (ví dụ: \`pd.read_csv("${res.filename}")\` hoặc \`pd.read_excel("${res.filename}")\`).`,
-        meta: 'Đã nhận diện cấu trúc file'
+        text: `📎 Đã tải lên **\`${res.filename}\`** (${res.size_label}) vào cùng thư mục với notebook!\n\nBạn có thể hỏi ngay để AI đọc, phân tích, tóm tắt hoặc viết code xử lý file này.`,
+        meta: 'Đã nhận diện file'
       });
       this._history.push({
         role: 'user',

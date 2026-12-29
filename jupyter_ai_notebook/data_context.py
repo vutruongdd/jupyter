@@ -1,23 +1,105 @@
-"""Lightweight, memory-safe workspace data file discovery & schema preview.
+"""Lightweight, memory-safe workspace file discovery & preview for AI context.
 
-Lets the AI assistant automatically see uploaded CSV/Excel/JSON/text files in
-the same folder as the active notebook (names, sizes, columns, sheet names,
-and 3 sample rows) WITHOUT loading whole datasets into RAM.
+Supports data files (CSV/TSV/Excel/JSON/Parquet/SQL/DB), code & notebooks
+(PY/IPYNB/MD/YAML/XML/HTML/CSS/JS), documents (TXT/PDF/DOCX), images
+(PNG/JPG/WEBP/GIF), and archives (ZIP) — without loading large files into RAM.
 """
 
 from __future__ import annotations
 
 import csv
+import json
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
 
-DATA_EXTENSIONS = frozenset({".csv", ".tsv", ".xlsx", ".xls", ".json", ".parquet", ".txt"})
+DATA_EXTENSIONS = frozenset(
+    {
+        # Tabular & data
+        ".csv",
+        ".tsv",
+        ".xlsx",
+        ".xls",
+        ".json",
+        ".jsonl",
+        ".parquet",
+        ".feather",
+        ".xml",
+        ".sql",
+        ".sqlite",
+        ".db",
+        # Text & code
+        ".txt",
+        ".md",
+        ".py",
+        ".ipynb",
+        ".r",
+        ".js",
+        ".ts",
+        ".html",
+        ".css",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".log",
+        # Documents
+        ".pdf",
+        ".docx",
+        ".pptx",
+        ".rtf",
+        # Images
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".svg",
+        # Archives
+        ".zip",
+        ".tar",
+        ".gz",
+    }
+)
+
+BLOCKED_EXTENSIONS = frozenset(
+    {".exe", ".dll", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".vbs"}
+)
+
+TEXT_PREVIEW_EXTS = frozenset(
+    {
+        ".json",
+        ".jsonl",
+        ".txt",
+        ".md",
+        ".py",
+        ".r",
+        ".js",
+        ".ts",
+        ".html",
+        ".css",
+        ".xml",
+        ".sql",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".log",
+        ".svg",
+        ".rtf",
+    }
+)
+
 MAX_LISTED_FILES = 20
 MAX_PREVIEWED_FILES = 3
 MAX_PREVIEW_ROWS = 3
 MAX_PREVIEW_COLS = 25
 MAX_CELL_CHARS = 50
-MAX_WORKSPACE_CHARS = 2_500
+MAX_WORKSPACE_CHARS = 3_000
 
 
 def _format_size(size_bytes: int) -> str:
@@ -133,13 +215,100 @@ def _preview_xlsx(path: Path) -> str:
                 pass
 
 
-def _preview_json(path: Path) -> str:
+def _preview_text(path: Path) -> str:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
-            snippet = f.read(600).strip().replace("\n", " ")
-        return f"preview: {_clip(snippet, 260)}" if snippet else "(empty file)"
+            snippet = f.read(800).strip().replace("\r\n", "\n")
+        return f"preview: {_clip(snippet, 420)}" if snippet else "(empty file)"
     except OSError:
         return "(unreadable)"
+
+
+def _preview_docx(path: Path) -> str:
+    """Extract opening text from a .docx file using only Python stdlib."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "word/document.xml" not in zf.namelist():
+                return "(invalid docx)"
+            xml_bytes = zf.read("word/document.xml")
+        root = ET.fromstring(xml_bytes)
+        texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
+        combined = " ".join(texts).strip()
+        return f"docx text preview: {_clip(combined, 450)}" if combined else "(empty docx)"
+    except Exception as exc:
+        return f"(failed to preview docx: {_clip(exc, 80)})"
+
+
+def _preview_pdf(path: Path) -> str:
+    try:
+        from pypdf import PdfReader  # type: ignore[import-untyped]
+    except ImportError:
+        return "(PDF uploaded; install pypdf to extract text)"
+    try:
+        reader = PdfReader(str(path))
+        num_pages = len(reader.pages)
+        excerpt = ""
+        for page in reader.pages[:2]:
+            excerpt += " " + (page.extract_text() or "")
+            if len(excerpt) >= 450:
+                break
+        excerpt = excerpt.strip()
+        if excerpt:
+            return f"pdf ({num_pages} page(s)) preview: {_clip(excerpt, 450)}"
+        return f"pdf ({num_pages} page(s), no extractable text — may be scanned image)"
+    except Exception as exc:
+        return f"(failed to preview pdf: {_clip(exc, 80)})"
+
+
+def _preview_ipynb(path: Path) -> str:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        cells = data.get("cells") or []
+        summary = f"notebook ({len(cells)} cells)"
+        snippets = []
+        for c in cells[:3]:
+            src = "".join(c.get("source") or []) if isinstance(c.get("source"), list) else str(c.get("source") or "")
+            if src.strip():
+                snippets.append(f"[{c.get('cell_type', 'code')}] {_clip(src, 100)}")
+        if snippets:
+            summary += ": " + " | ".join(snippets)
+        return summary
+    except Exception:
+        return "(unreadable notebook)"
+
+
+def _preview_zip(path: Path) -> str:
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = [n for n in zf.namelist() if not n.endswith("/")][:12]
+        if not names:
+            return "(empty zip)"
+        return f"zip contents ({len(names)}+ shown): {names}"
+    except Exception as exc:
+        return f"(failed to preview zip: {_clip(exc, 80)})"
+
+
+def _preview_file(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".csv":
+        return _preview_delimited(path, ",")
+    if ext == ".tsv":
+        return _preview_delimited(path, "\t")
+    if ext == ".xlsx":
+        return _preview_xlsx(path)
+    if ext == ".docx":
+        return _preview_docx(path)
+    if ext == ".pdf":
+        return _preview_pdf(path)
+    if ext == ".ipynb":
+        return _preview_ipynb(path)
+    if ext == ".zip":
+        return _preview_zip(path)
+    if ext in TEXT_PREVIEW_EXTS:
+        return _preview_text(path)
+    if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
+        return f"(image file {ext} in same folder — load with PIL.Image.open or matplotlib.image.imread)"
+    return ""
 
 
 def build_workspace_files_summary(
@@ -147,16 +316,19 @@ def build_workspace_files_summary(
     notebook_name: str | None,
     query_hint: str = "",
 ) -> str:
-    """Return a compact, safe text summary of data files in the notebook's folder."""
+    """Return a compact, safe text summary of files in the notebook's folder."""
     target_dir = _safe_notebook_dir(root_dir, notebook_name)
     if target_dir is None:
         return ""
 
+    active_nb_name = Path((notebook_name or "").replace("\\", "/")).name.lower()
     entries: list[tuple[bool, float, Path, int]] = []
     hint_lower = (query_hint or "").lower()
     try:
         for item in target_dir.iterdir():
             if not item.is_file() or item.name.startswith("."):
+                continue
+            if item.name.lower() == active_nb_name:
                 continue
             if item.suffix.lower() not in DATA_EXTENSIONS:
                 continue
@@ -180,18 +352,7 @@ def build_workspace_files_summary(
     for idx, (_mentioned, _mtime, path, size) in enumerate(selected):
         lines.append(f"- `{path.name}` ({_format_size(size)})")
         if idx < MAX_PREVIEWED_FILES:
-            ext = path.suffix.lower()
-            preview = ""
-            if ext == ".csv":
-                preview = _preview_delimited(path, ",")
-            elif ext == ".tsv":
-                preview = _preview_delimited(path, "\t")
-            elif ext == ".xlsx":
-                preview = _preview_xlsx(path)
-            elif ext == ".json":
-                preview = _preview_json(path)
-            elif ext == ".txt":
-                preview = _preview_json(path)
+            preview = _preview_file(path)
             if preview:
                 for p_line in preview.splitlines():
                     lines.append(f"  {p_line}")

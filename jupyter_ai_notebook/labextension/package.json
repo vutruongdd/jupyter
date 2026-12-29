@@ -43,7 +43,7 @@
     "extension": true,
     "outputDir": "jupyter_ai_notebook/labextension",
     "_build": {
-      "load": "static/remoteEntry.38c7796d15d6bba6e5c2.js",
+      "load": "static/remoteEntry.6577fb3df70dd31bbd3d.js",
       "extension": "./extension",
       "style": "./style"
     }

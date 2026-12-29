@@ -32,7 +32,8 @@ RUN pip install --upgrade pip setuptools wheel && \
       networkx \
       wordcloud \
       statsmodels \
-      openpyxl
+      openpyxl \
+      pypdf
 
 # Copy Python package + prebuilt labextension (zero Node.js needed in container)
 COPY pyproject.toml README.md ./

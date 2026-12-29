@@ -13,6 +13,7 @@ from tornado import web
 
 from .config_store import ConfigStore
 from .data_context import (
+    BLOCKED_EXTENSIONS,
     DATA_EXTENSIONS,
     _format_size,
     _safe_notebook_dir,
@@ -210,11 +211,10 @@ class UploadHandler(_BaseAIHandler):
             return
 
         ext = Path(safe_name).suffix.lower()
-        if ext not in DATA_EXTENSIONS:
-            allowed = ", ".join(sorted(DATA_EXTENSIONS))
+        if ext in BLOCKED_EXTENSIONS or (ext and ext not in DATA_EXTENSIONS):
             self._write_error_json(
                 400,
-                f"Định dạng `{ext or '(không có đuôi)'}` chưa được hỗ trợ. Chỉ nhận: {allowed}.",
+                f"Định dạng `{ext}` bị chặn hoặc chưa được hỗ trợ. Hỗ trợ: CSV, Excel, JSON, PDF, DOCX, TXT, MD, PY, IPYNB, ảnh (PNG/JPG/WEBP), ZIP, SQL, YAML...",
             )
             return
 
