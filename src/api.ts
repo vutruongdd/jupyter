@@ -224,6 +224,31 @@ export interface ChatImagePayload {
   data: string;
 }
 
+export function backupNotebookCloud(
+  path: string,
+  content: string
+): Promise<{ ok: boolean; cloud_synced: boolean; reason?: string }> {
+  return requestAPI<{ ok: boolean; cloud_synced: boolean; reason?: string }>(
+    'backup',
+    {
+      method: 'POST',
+      body: JSON.stringify({ path, content }),
+      headers: { 'Content-Type': 'application/json' }
+    }
+  );
+}
+
+export function restoreNotebookFile(
+  path: string,
+  content: string
+): Promise<{ ok: boolean; path: string }> {
+  return requestAPI<{ ok: boolean; path: string }>('restore', {
+    method: 'POST',
+    body: JSON.stringify({ path, content }),
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
 export function sendChat(payload: {
   mode: AIMode;
   message: string;

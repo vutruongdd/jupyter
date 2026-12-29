@@ -99,6 +99,17 @@ p.write_bytes(digest)
 p.chmod(0o600)
 PY
 
+# Restore backed-up .ipynb notebooks from GitHub Secret Gist on fresh container startup
+if [[ -n "${CHAT_GIST_TOKEN:-}" && -n "${CHAT_GIST_ID:-}" ]]; then
+  python - <<'PY' || true
+import os
+from jupyter_ai_notebook.backup_store import restore_notebooks_from_gist_sync
+restored = restore_notebooks_from_gist_sync(os.environ.get("NOTEBOOK_DIR", "/home/user/notebooks"))
+if restored:
+    print(f"Restored {restored} notebook(s) from GitHub Secret Gist.")
+PY
+fi
+
 exec python -m notebook \
   --no-browser \
   --ip=0.0.0.0 \
@@ -108,4 +119,8 @@ exec python -m notebook \
   --ServerApp.allow_remote_access=True \
   --ServerApp.trust_xheaders=True \
   --ServerApp.disable_check_xsrf=False \
+  --ServerApp.jpserver_extensions='{"jupyter_lsp": false}' \
+  --MappingKernelManager.cull_idle_timeout=600 \
+  --MappingKernelManager.cull_interval=60 \
+  --MappingKernelManager.cull_connected=False \
   "${AUTH_ARGS[@]}"

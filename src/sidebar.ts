@@ -21,6 +21,11 @@ export interface SidebarCallbacks {
   insertNewCellBelow: (code: string) => void;
   openSettings: () => void;
   switchToGemini?: () => Promise<AISettingsPublic>;
+  restoreLatestBackup?: () => Promise<{
+    ok: boolean;
+    message: string;
+    openUrl?: string;
+  }>;
 }
 
 interface PendingImage extends ChatImagePayload {
@@ -311,6 +316,43 @@ export class AISidebar {
       window.location.href = '/logout';
     });
 
+    const restoreBtn = document.createElement('button');
+    restoreBtn.type = 'button';
+    restoreBtn.className = 'jain-icon-btn';
+    restoreBtn.title = 'Khôi phục bài làm .ipynb từ bản sao lưu trình duyệt (sau khi Render restart)';
+    restoreBtn.textContent = '💾';
+    restoreBtn.addEventListener('click', () => {
+      if (!this._callbacks.restoreLatestBackup) {
+        return;
+      }
+      restoreBtn.disabled = true;
+      void this._callbacks
+        .restoreLatestBackup()
+        .then(res => {
+          this.showNotice(res.ok ? 'assistant' : 'error', res.message);
+          if (res.ok && res.openUrl) {
+            const linkCard = document.createElement('div');
+            linkCard.className = 'jain-code-actions';
+            const a = document.createElement('a');
+            a.href = res.openUrl;
+            a.className = 'jain-btn jain-btn--primary';
+            a.style.textDecoration = 'none';
+            a.textContent = 'Mở lại file đã khôi phục';
+            linkCard.appendChild(a);
+            this._messagesEl.lastElementChild?.appendChild(linkCard);
+          }
+        })
+        .catch(err => {
+          this.showNotice(
+            'error',
+            `Không khôi phục được: ${err instanceof Error ? err.message : String(err)}`
+          );
+        })
+        .finally(() => {
+          restoreBtn.disabled = false;
+        });
+    });
+
     const clearChatBtn = document.createElement('button');
     clearChatBtn.type = 'button';
     clearChatBtn.className = 'jain-icon-btn';
@@ -337,7 +379,13 @@ export class AISidebar {
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => this.setOpen(false));
 
-    headerActions.append(clearChatBtn, settingsBtn, this._logoutBtn, closeBtn);
+    headerActions.append(
+      restoreBtn,
+      clearChatBtn,
+      settingsBtn,
+      this._logoutBtn,
+      closeBtn
+    );
     header.append(title, headerActions);
 
     // Status + context bar

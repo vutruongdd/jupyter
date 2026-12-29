@@ -16,9 +16,70 @@ import {
   CellContext,
   ContextScope,
   NotebookContext,
+  backupNotebookCloud,
   getSettings,
+  restoreNotebookFile,
   updateSettings
 } from './api';
+
+const NB_BACKUP_PREFIX = 'jain_nb_backup_v1::';
+const MAX_LOCAL_NB_BYTES = 1_500_000;
+
+function stripHeavyOutputsForBackup(nb: any): string {
+  const full = JSON.stringify(nb);
+  if (full.length <= MAX_LOCAL_NB_BYTES) {
+    return full;
+  }
+  const cloned = JSON.parse(full);
+  for (const cell of cloned.cells || []) {
+    if (cell.cell_type !== 'code' || !Array.isArray(cell.outputs)) {
+      continue;
+    }
+    cell.outputs = cell.outputs
+      .map((out: any) => {
+        if (!out?.data) {
+          return out;
+        }
+        const trimmed: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(out.data)) {
+          if (!k.startsWith('image/') && k !== 'text/html') {
+            trimmed[k] = v;
+          }
+        }
+        return Object.keys(trimmed).length > 0 ? { ...out, data: trimmed } : null;
+      })
+      .filter(Boolean);
+  }
+  return JSON.stringify(cloned);
+}
+
+function listBrowserBackups(): Array<{ path: string; savedAt: string; content: string }> {
+  const items: Array<{ path: string; savedAt: string; content: string }> = [];
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(NB_BACKUP_PREFIX)) {
+        continue;
+      }
+      const raw = window.localStorage.getItem(k);
+      if (!raw) {
+        continue;
+      }
+      const parsed = JSON.parse(raw);
+      if (parsed?.path && parsed?.content) {
+        items.push({
+          path: String(parsed.path),
+          savedAt: String(parsed.savedAt || ''),
+          content: String(parsed.content)
+        });
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  items.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  return items;
+}
 import { openSettingsDialog } from './settingsDialog';
 import { AISidebar } from './sidebar';
 
@@ -259,6 +320,32 @@ const plugin: JupyterFrontEndPlugin<void> = {
           const updated = await updateSettings({ active_provider: 'gemini' });
           settingsCache = updated;
           return updated;
+        },
+        restoreLatestBackup: async () => {
+          const backups = listBrowserBackups();
+          if (backups.length === 0) {
+            return {
+              ok: false,
+              message:
+                'Chưa có bản sao lưu `.ipynb` nào trong trình duyệt này (hãy mở file và bấm Ctrl+S ít nhất 1 lần để tự sao lưu).'
+            };
+          }
+          const latest = backups[0];
+          const res = await restoreNotebookFile(latest.path, latest.content);
+          const count = backups.length;
+          for (const item of backups.slice(1)) {
+            try {
+              await restoreNotebookFile(item.path, item.content);
+            } catch {
+              /* ignore secondary failure */
+            }
+          }
+          const openUrl = `/notebooks/${encodeURIComponent(res.path)}`;
+          return {
+            ok: true,
+            message: `✅ Đã khôi phục **${count} file notebook** từ bộ nhớ trình duyệt (mới nhất: **\`${res.path}\`** lúc ${latest.savedAt}).\n\nBấm [mở lại \`${res.path}\`](${openUrl}) hoặc quay về \`/tree\` để xem lại bài làm!`,
+            openUrl
+          };
         }
       },
       updateToolbarActive
@@ -327,6 +414,43 @@ const plugin: JupyterFrontEndPlugin<void> = {
         toolbarButtons.delete(btn);
       });
       panel.toolbar.insertItem(10, 'jupyterAiToggle', widget);
+
+      // Auto-backup notebook on every save (localStorage immediately + cloud Gist if configured)
+      let backupTimer: number | null = null;
+      const runBackup = () => {
+        const path = panel.context.path;
+        const model = panel.content.model;
+        if (!path || !path.endsWith('.ipynb') || !model) {
+          return;
+        }
+        try {
+          const compact = stripHeavyOutputsForBackup(model.toJSON());
+          const savedAt = new Date().toLocaleTimeString('vi-VN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+          });
+          if (compact.length <= MAX_LOCAL_NB_BYTES) {
+            window.localStorage?.setItem(
+              `${NB_BACKUP_PREFIX}${path}`,
+              JSON.stringify({ path, savedAt, content: compact })
+            );
+          }
+          void backupNotebookCloud(path, compact).catch(() => {
+            /* Silent fallback when offline or Gist not configured */
+          });
+        } catch {
+          /* Ignore quota errors */
+        }
+      };
+      panel.context.saveState.connect((_ctx, state) => {
+        if (state === 'completed') {
+          if (backupTimer) {
+            window.clearTimeout(backupTimer);
+          }
+          backupTimer = window.setTimeout(runBackup, 400);
+        }
+      });
 
       // Watch existing & newly added cells for error tracebacks
       const scanCells = () => {

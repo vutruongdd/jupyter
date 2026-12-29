@@ -12,6 +12,7 @@ from jupyter_server.utils import url_path_join
 from tornado import web
 
 from .auth import get_current_username, is_multi_user_enabled, resolve_user_root_dir
+from .backup_store import backup_notebook_to_gist
 from .config_store import ConfigStore
 from .data_context import (
     BLOCKED_EXTENSIONS,
@@ -371,6 +372,78 @@ class HistoryHandler(_BaseAIHandler):
         self.finish(json.dumps(result, ensure_ascii=False))
 
 
+class BackupHandler(_BaseAIHandler):
+    @web.authenticated
+    async def post(self) -> None:
+        try:
+            body = self._read_json_body()
+        except ValueError as exc:
+            self._write_error_json(400, str(exc))
+            return
+
+        rel_path = str(body.get("path") or "").strip().replace("\\", "/").lstrip("/")
+        if not rel_path or not rel_path.endswith(".ipynb"):
+            self._write_error_json(400, "Chỉ sao lưu file .ipynb.")
+            return
+        content = body.get("content")
+        if content is None:
+            self._write_error_json(400, "Thiếu nội dung notebook.")
+            return
+
+        uname = self.current_username
+        scoped = f"{uname}/{rel_path}" if uname else rel_path
+        result = await backup_notebook_to_gist(scoped, content, self.http_fetch)
+        self.finish(json.dumps(result, ensure_ascii=False))
+
+
+class RestoreHandler(_BaseAIHandler):
+    @web.authenticated
+    def post(self) -> None:
+        try:
+            body = self._read_json_body()
+        except ValueError as exc:
+            self._write_error_json(400, str(exc))
+            return
+
+        rel_path = str(body.get("path") or "").strip().replace("\\", "/").lstrip("/")
+        if not rel_path or not rel_path.endswith(".ipynb"):
+            self._write_error_json(400, "Đường dẫn notebook không hợp lệ.")
+            return
+        content = body.get("content")
+        if content is None:
+            self._write_error_json(400, "Thiếu nội dung notebook cần khôi phục.")
+            return
+
+        root_dir = self.user_root_dir
+        if not root_dir:
+            self._write_error_json(500, "Không xác định được thư mục notebook.")
+            return
+        base = Path(root_dir).resolve()
+        dest = (base / rel_path).resolve()
+        try:
+            dest.relative_to(base)
+        except ValueError:
+            self._write_error_json(400, "Đường dẫn không hợp lệ.")
+            return
+
+        raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, indent=2)
+        try:
+            # Validate JSON before writing
+            json.loads(raw)
+        except json.JSONDecodeError:
+            self._write_error_json(400, "Nội dung sao lưu .ipynb bị lỗi JSON.")
+            return
+
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(raw, encoding="utf-8")
+        except OSError as exc:
+            self._write_error_json(500, f"Không ghi được file khôi phục: {exc}")
+            return
+
+        self.finish(json.dumps({"ok": True, "path": rel_path}, ensure_ascii=False))
+
+
 def setup_handlers(web_app) -> None:
     host_pattern = r".*$"
     base_url = web_app.settings["base_url"]
@@ -382,5 +455,7 @@ def setup_handlers(web_app) -> None:
         (url_path_join(prefix, "chat"), ChatHandler),
         (url_path_join(prefix, "upload"), UploadHandler),
         (url_path_join(prefix, "history"), HistoryHandler),
+        (url_path_join(prefix, "backup"), BackupHandler),
+        (url_path_join(prefix, "restore"), RestoreHandler),
     ]
     web_app.add_handlers(host_pattern, handlers)
