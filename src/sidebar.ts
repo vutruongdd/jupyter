@@ -5,7 +5,8 @@ import {
   ChatTurn,
   ContextScope,
   NotebookContext,
-  sendChat
+  sendChat,
+  uploadDataFile
 } from './api';
 import { computeLineDiff } from './diff';
 import { renderMarkdownSafe } from './markdown';
@@ -49,6 +50,8 @@ export class AISidebar {
   private _messagesEl!: HTMLDivElement;
   private _textarea!: HTMLTextAreaElement;
   private _sendBtn!: HTMLButtonElement;
+  private _uploadBtn!: HTMLButtonElement;
+  private _fileInput!: HTMLInputElement;
   private _chipsEl!: HTMLDivElement;
   private _onOpenChange?: (open: boolean) => void;
 
@@ -292,8 +295,33 @@ export class AISidebar {
 
     const footer = document.createElement('div');
     footer.className = 'jain-composer-footer';
+
+    const leftActions = document.createElement('div');
+    leftActions.className = 'jain-row';
+    this._fileInput = document.createElement('input');
+    this._fileInput.type = 'file';
+    this._fileInput.accept = '.csv,.tsv,.xlsx,.xls,.json,.txt,.parquet';
+    this._fileInput.style.display = 'none';
+    this._fileInput.addEventListener('change', () => {
+      const file = this._fileInput.files?.[0];
+      this._fileInput.value = '';
+      if (file) {
+        void this._handleUpload(file);
+      }
+    });
+
+    this._uploadBtn = document.createElement('button');
+    this._uploadBtn.type = 'button';
+    this._uploadBtn.className = 'jain-btn';
+    this._uploadBtn.title = 'Tải file CSV / Excel / JSON lên cho AI đọc (tối đa 25 MB)';
+    this._uploadBtn.textContent = '📎 Tải file';
+    this._uploadBtn.addEventListener('click', () => {
+      this._fileInput.click();
+    });
     const hint = document.createElement('span');
-    hint.textContent = 'Phím tắt: Alt+A đóng/mở';
+    hint.textContent = 'Alt+A';
+    leftActions.append(this._fileInput, this._uploadBtn, hint);
+
     this._sendBtn = document.createElement('button');
     this._sendBtn.type = 'button';
     this._sendBtn.className = 'jain-btn jain-btn--primary';
@@ -301,7 +329,7 @@ export class AISidebar {
     this._sendBtn.addEventListener('click', () => {
       void this._submitFromTextarea();
     });
-    footer.append(hint, this._sendBtn);
+    footer.append(leftActions, this._sendBtn);
     composer.append(this._textarea, footer);
 
     this.node.append(
@@ -332,6 +360,46 @@ export class AISidebar {
     } else {
       this._statusBadge.className = 'jain-badge jain-badge--warn';
       this._statusBadge.textContent = 'Chưa nhập key ⚙';
+    }
+  }
+
+  private async _handleUpload(file: File): Promise<void> {
+    if (this._busy) {
+      return;
+    }
+    this._busy = true;
+    this._uploadBtn.disabled = true;
+    this._sendBtn.disabled = true;
+    this._uploadBtn.textContent = 'Đang tải...';
+    const nbName = this._callbacks.getContext('selected')?.notebook_name || '';
+
+    try {
+      const res = await uploadDataFile(file, nbName);
+      this._messages.push({
+        kind: 'assistant',
+        text: `📎 Đã tải lên **\`${res.filename}\`** (${res.size_label}) vào cùng thư mục với notebook!\n\nBạn có thể hỏi ngay để AI đọc, phân tích hoặc vẽ biểu đồ từ file này (ví dụ: \`pd.read_csv("${res.filename}")\` hoặc \`pd.read_excel("${res.filename}")\`).`,
+        meta: 'Đã nhận diện cấu trúc file'
+      });
+      this._history.push({
+        role: 'user',
+        content: `Tôi vừa tải lên file dữ liệu ${res.filename} (${res.size_label}).`
+      });
+      this._history.push({
+        role: 'assistant',
+        content: `Tôi đã nhận file ${res.filename}. Thông tin cấu trúc:\n${res.preview}`
+      });
+      this._saveChat();
+    } catch (err) {
+      this._messages.push({
+        kind: 'error',
+        text: err instanceof Error ? err.message : String(err)
+      });
+    } finally {
+      this._busy = false;
+      this._uploadBtn.disabled = false;
+      this._sendBtn.disabled = false;
+      this._uploadBtn.textContent = '📎 Tải file';
+      this._renderMessages();
     }
   }
 

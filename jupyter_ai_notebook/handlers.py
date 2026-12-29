@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 from jupyter_server.base.handlers import APIHandler
@@ -10,7 +12,15 @@ from jupyter_server.utils import url_path_join
 from tornado import web
 
 from .config_store import ConfigStore
-from .data_context import build_workspace_files_summary
+from .data_context import (
+    DATA_EXTENSIONS,
+    _format_size,
+    _safe_notebook_dir,
+    build_workspace_files_summary,
+)
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\s()]")
 from .prompts import (
     VALID_MODES,
     build_system_prompt,
@@ -181,6 +191,82 @@ class ChatHandler(_BaseAIHandler):
         self.finish(json.dumps(result, ensure_ascii=False))
 
 
+class UploadHandler(_BaseAIHandler):
+    @web.authenticated
+    def post(self) -> None:
+        files = self.request.files.get("file")
+        if not files:
+            self._write_error_json(400, "Chưa chọn file để tải lên.")
+            return
+
+        file_info = files[0]
+        raw_name = str(file_info.get("filename") or "").replace("\\", "/")
+        base_name = Path(raw_name).name.strip()
+        safe_name = _SAFE_FILENAME_RE.sub("_", base_name).lstrip(".").strip()
+        if not safe_name:
+            self._write_error_json(400, "Tên file không hợp lệ.")
+            return
+
+        ext = Path(safe_name).suffix.lower()
+        if ext not in DATA_EXTENSIONS:
+            allowed = ", ".join(sorted(DATA_EXTENSIONS))
+            self._write_error_json(
+                400,
+                f"Định dạng `{ext or '(không có đuôi)'}` chưa được hỗ trợ. Chỉ nhận: {allowed}.",
+            )
+            return
+
+        body_bytes = file_info.get("body") or b""
+        if len(body_bytes) == 0:
+            self._write_error_json(400, "File rỗng.")
+            return
+        if len(body_bytes) > MAX_UPLOAD_BYTES:
+            self._write_error_json(
+                413,
+                "File quá lớn (tối đa 25 MB để đảm bảo ổn định trên máy chủ miễn phí).",
+            )
+            return
+
+        cm = self.settings.get("contents_manager")
+        root_dir = getattr(cm, "root_dir", None) or self.settings.get("server_root_dir")
+        notebook_name = self.get_body_argument("notebook_name", default="")
+        target_dir = _safe_notebook_dir(root_dir, notebook_name)
+        if target_dir is None:
+            self._write_error_json(500, "Không xác định được thư mục lưu file của notebook.")
+            return
+
+        dest = (target_dir / safe_name).resolve()
+        try:
+            dest.relative_to(target_dir.resolve())
+        except ValueError:
+            self._write_error_json(400, "Đường dẫn file không hợp lệ.")
+            return
+
+        try:
+            dest.write_bytes(body_bytes)
+        except OSError as exc:
+            self._write_error_json(500, f"Không lưu được file: {exc}")
+            return
+
+        preview = build_workspace_files_summary(
+            root_dir=root_dir,
+            notebook_name=notebook_name,
+            query_hint=safe_name,
+        )
+        self.finish(
+            json.dumps(
+                {
+                    "ok": True,
+                    "filename": safe_name,
+                    "size_bytes": len(body_bytes),
+                    "size_label": _format_size(len(body_bytes)),
+                    "preview": preview,
+                },
+                ensure_ascii=False,
+            )
+        )
+
+
 def setup_handlers(web_app) -> None:
     host_pattern = r".*$"
     base_url = web_app.settings["base_url"]
@@ -190,5 +276,6 @@ def setup_handlers(web_app) -> None:
         (url_path_join(prefix, "settings", "test"), SettingsTestHandler),
         (url_path_join(prefix, "models"), ModelsHandler),
         (url_path_join(prefix, "chat"), ChatHandler),
+        (url_path_join(prefix, "upload"), UploadHandler),
     ]
     web_app.add_handlers(host_pattern, handlers)

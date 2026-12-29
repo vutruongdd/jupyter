@@ -63,6 +63,7 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
             xsrf_cookies=True,
             disable_check_xsrf=False,
             allow_unauthenticated_access=True,
+            server_root_dir=self._tmpdir.name,
             jupyter_ai_notebook_config=store,
             jupyter_ai_notebook_http_fetch=fake_fetch,
         )
@@ -180,3 +181,34 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
             headers=self._xsrf_headers(),
         )
         assert chat.code == 400
+
+    def test_upload_csv_and_reject_unsupported_ext(self) -> None:
+        boundary = "----TestBoundary123"
+        csv_bytes = b"Country,Cases\nVietnam,10\nJapan,20\n"
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="notebook_name"\r\n\r\n'
+            f"Untitled.ipynb\r\n"
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="covid.csv"\r\n'
+            f"Content-Type: text/csv\r\n\r\n"
+        ).encode("utf-8") + csv_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+        headers = self._xsrf_headers()
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        resp = self.fetch("/jupyter-ai-notebook/upload", method="POST", body=body, headers=headers)
+        assert resp.code == 200
+        data = json.loads(resp.body)
+        assert data["ok"] is True
+        assert data["filename"] == "covid.csv"
+        assert "Country" in data["preview"]
+        assert (Path(self._tmpdir.name) / "covid.csv").is_file()
+
+        bad_body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="malware.exe"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n"
+            f"MZ\r\n--{boundary}--\r\n"
+        ).encode("utf-8")
+        bad_resp = self.fetch("/jupyter-ai-notebook/upload", method="POST", body=bad_body, headers=headers)
+        assert bad_resp.code == 400

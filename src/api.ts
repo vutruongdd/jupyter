@@ -153,6 +153,27 @@ export function listModels(
   });
 }
 
+export interface UploadResponse {
+  ok: boolean;
+  filename: string;
+  size_bytes: number;
+  size_label: string;
+  preview: string;
+}
+
+export function uploadDataFile(
+  file: File,
+  notebookName: string
+): Promise<UploadResponse> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  form.append('notebook_name', notebookName || '');
+  return requestAPI<UploadResponse>('upload', {
+    method: 'POST',
+    body: form
+  });
+}
+
 export function sendChat(payload: {
   mode: AIMode;
   message: string;
