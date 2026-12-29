@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -19,40 +18,11 @@ from .data_context import (
     _safe_notebook_dir,
     build_workspace_files_summary,
 )
+from .history_store import load_chat_history, save_chat_history
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_HISTORY_BODY_BYTES = 256 * 1024
-MAX_SYNC_MESSAGES = 60
-MAX_SYNC_TURNS = 20
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._\-\s()]")
-
-
-def _chat_file_path(settings: dict[str, Any], notebook_key: str) -> Path:
-    base = settings.get("jupyter_ai_notebook_chats_dir")
-    chats_dir = Path(base) if base else Path.home() / ".jupyter" / "jupyter_ai_notebook_chats"
-    key = (notebook_key or "").strip() or "default"
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
-    return chats_dir / f"{digest}.json"
-
-
-def _sanitize_sync_messages(raw: Any) -> list[dict[str, str]]:
-    if not isinstance(raw, list):
-        return []
-    out: list[dict[str, str]] = []
-    for item in raw[-MAX_SYNC_MESSAGES:]:
-        if not isinstance(item, dict):
-            continue
-        kind = str(item.get("kind") or "").strip()
-        text = str(item.get("text") or "")
-        if kind not in ("user", "assistant") or not text:
-            continue
-        rec: dict[str, str] = {"kind": kind, "text": text[:16_000]}
-        for field_name in ("suggestedCode", "originalCodeSnapshot", "meta"):
-            val = item.get(field_name)
-            if isinstance(val, str) and val:
-                rec[field_name] = val[:16_000]
-        out.append(rec)
-    return out
 from .prompts import (
     VALID_MODES,
     build_system_prompt,
@@ -301,29 +271,13 @@ class UploadHandler(_BaseAIHandler):
 
 class HistoryHandler(_BaseAIHandler):
     @web.authenticated
-    def get(self) -> None:
+    async def get(self) -> None:
         notebook = self.get_query_argument("notebook", default="default")
-        path = _chat_file_path(self.settings, notebook)
-        if not path.is_file():
-            self.finish(json.dumps({"notebook": notebook, "messages": [], "history": []}, ensure_ascii=False))
-            return
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        self.finish(
-            json.dumps(
-                {
-                    "notebook": notebook,
-                    "messages": _sanitize_sync_messages(data.get("messages")),
-                    "history": normalize_history(data.get("history")),
-                },
-                ensure_ascii=False,
-            )
-        )
+        data = await load_chat_history(self.settings, notebook, self.http_fetch)
+        self.finish(json.dumps(data, ensure_ascii=False))
 
     @web.authenticated
-    def post(self) -> None:
+    async def post(self) -> None:
         if len(self.request.body or b"") > MAX_HISTORY_BODY_BYTES:
             self._write_error_json(413, "Lịch sử chat quá lớn.")
             return
@@ -334,25 +288,19 @@ class HistoryHandler(_BaseAIHandler):
             return
 
         notebook = str(body.get("notebook") or "default").strip() or "default"
-        messages = _sanitize_sync_messages(body.get("messages"))
-        history = normalize_history(body.get("history"))[-MAX_SYNC_TURNS:]
-        path = _chat_file_path(self.settings, notebook)
-
         try:
-            if not messages:
-                if path.exists():
-                    path.unlink()
-            else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(
-                    json.dumps({"messages": messages, "history": history}, ensure_ascii=False),
-                    encoding="utf-8",
-                )
+            result = await save_chat_history(
+                self.settings,
+                notebook,
+                body.get("messages"),
+                body.get("history"),
+                self.http_fetch,
+            )
         except OSError as exc:
             self._write_error_json(500, f"Không lưu được lịch sử chat: {exc}")
             return
 
-        self.finish(json.dumps({"ok": True, "count": len(messages)}, ensure_ascii=False))
+        self.finish(json.dumps(result, ensure_ascii=False))
 
 
 def setup_handlers(web_app) -> None:
