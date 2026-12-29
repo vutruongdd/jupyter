@@ -531,6 +531,49 @@ export class AISidebar {
       const body = document.createElement('div');
       body.className = 'jain-msg-body';
       body.innerHTML = renderMarkdownSafe(msg.text);
+
+      // Wire per-block Copy & Insert Cell buttons on every fenced code block
+      body.querySelectorAll('.jain-code-block').forEach(block => {
+        const codeEl = block.querySelector('pre code');
+        const copyBtn = block.querySelector(
+          '.jain-mini-copy'
+        ) as HTMLButtonElement | null;
+        const insertBtn = block.querySelector(
+          '.jain-mini-insert'
+        ) as HTMLButtonElement | null;
+        const codeText = codeEl?.textContent ?? '';
+        if (copyBtn) {
+          copyBtn.addEventListener('click', () => {
+            const finish = () => {
+              copyBtn.textContent = 'Đã chép ✓';
+              setTimeout(() => {
+                copyBtn.textContent = 'Sao chép';
+              }, 1400);
+            };
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(codeText).then(finish);
+            } else {
+              const ta = document.createElement('textarea');
+              ta.value = codeText;
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              ta.remove();
+              finish();
+            }
+          });
+        }
+        if (insertBtn) {
+          insertBtn.addEventListener('click', () => {
+            this._callbacks.insertNewCellBelow(codeText);
+            insertBtn.textContent = 'Đã chèn ✓';
+            setTimeout(() => {
+              insertBtn.textContent = '+ Chèn cell';
+            }, 1400);
+          });
+        }
+      });
+
       card.appendChild(body);
 
       if (msg.kind === 'assistant' && msg.meta) {
