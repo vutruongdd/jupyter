@@ -189,12 +189,22 @@ async def save_chat_history(
         try:
             res = await http_fetch(url, "PATCH", _gist_headers(token), body, 15.0)
             synced = res.status_code == 200
-        except Exception:
+            if not synced:
+                error_msg = f"HTTP {res.status_code}"
+            else:
+                error_msg = ""
+        except Exception as exc:
             synced = False
+            error_msg = str(exc)[:120]
+    else:
+        error_msg = ""
 
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "count": len(messages),
         "storage": storage,
         "synced": synced if storage == "gist" else True,
     }
+    if error_msg:
+        out["sync_error"] = error_msg
+    return out

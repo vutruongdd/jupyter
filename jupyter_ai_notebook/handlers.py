@@ -22,9 +22,16 @@ from .data_context import (
     build_workspace_files_summary,
 )
 from .history_store import load_chat_history, save_chat_history
+from .prompts import (
+    VALID_MODES,
+    build_system_prompt,
+    build_user_prompt,
+    normalize_history,
+)
+from .providers import ProviderError, default_http_fetch, generate_reply, list_models
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-MAX_HISTORY_BODY_BYTES = 256 * 1024
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+MAX_HISTORY_BODY_BYTES = 1_024 * 1024
 MAX_CHAT_IMAGES = 3
 MAX_IMAGE_BASE64_CHARS = 4 * 1024 * 1024
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
@@ -49,13 +56,35 @@ def _parse_chat_images(raw: Any) -> list[dict[str, str]]:
             raise ValueError("Ảnh đính kèm quá lớn (tối đa ~3 MB mỗi ảnh).")
         images.append({"mime_type": mime, "data": data})
     return images
-from .prompts import (
-    VALID_MODES,
-    build_system_prompt,
-    build_user_prompt,
-    normalize_history,
-)
-from .providers import ProviderError, default_http_fetch, generate_reply, list_models
+
+
+def _ephemeral_profile_override(base_profile, body: dict[str, Any]):
+    """Build a non-persisted profile clone for Test/List Models without saving."""
+    from .config_store import ProviderProfile, _clean_base_url, _origin
+
+    raw_url = str(body.get("base_url") or "").strip()
+    new_url = _clean_base_url(raw_url, base_profile.base_url) if raw_url else base_profile.base_url
+    raw_model = str(body.get("model") or "").strip()
+    new_model = raw_model or base_profile.model
+    raw_key = str(body.get("api_key") or "").strip()
+    if raw_key:
+        session_key = raw_key
+    elif body.get("clear_api_key"):
+        session_key = ""
+    elif _origin(new_url) != _origin(base_profile.base_url):
+        # Never forward an existing key to a different host during test
+        session_key = ""
+    else:
+        session_key = base_profile.session_api_key
+
+    return ProviderProfile(
+        base_url=new_url,
+        model=new_model,
+        session_api_key=session_key,
+        env_var_name=base_profile.env_var_name
+        if _origin(new_url) == _origin(base_profile.base_url)
+        else "",
+    )
 
 
 class _BaseAIHandler(APIHandler):
@@ -88,7 +117,10 @@ class _BaseAIHandler(APIHandler):
         if uname:
             configs = self.settings.setdefault("jupyter_ai_notebook_configs", {})
             if uname not in configs:
-                configs[uname] = ConfigStore()
+                per_user_settings = (
+                    Path.home() / ".jupyter" / f"jupyter_ai_notebook_settings_{uname}.json"
+                )
+                configs[uname] = ConfigStore(settings_path=per_user_settings)
             return configs[uname]
         store = self.settings.get("jupyter_ai_notebook_config")
         if store is None:
@@ -141,9 +173,10 @@ class SettingsTestHandler(_BaseAIHandler):
         try:
             body = self._read_json_body()
             provider_override = body.get("provider")
-            provider, profile = self.store.get_active_profile(
+            provider, base_profile = self.store.get_active_profile(
                 str(provider_override).strip().lower() if provider_override else None
             )
+            profile = _ephemeral_profile_override(base_profile, body)
             result = await generate_reply(
                 provider=provider,
                 profile=profile,
@@ -180,9 +213,10 @@ class ModelsHandler(_BaseAIHandler):
         try:
             body = self._read_json_body()
             provider_override = body.get("provider")
-            provider, profile = self.store.get_active_profile(
+            provider, base_profile = self.store.get_active_profile(
                 str(provider_override).strip().lower() if provider_override else None
             )
+            profile = _ephemeral_profile_override(base_profile, body)
             models = await list_models(
                 provider=provider,
                 profile=profile,
@@ -292,7 +326,7 @@ class UploadHandler(_BaseAIHandler):
         if len(body_bytes) > MAX_UPLOAD_BYTES:
             self._write_error_json(
                 413,
-                "File quá lớn (tối đa 25 MB để đảm bảo ổn định trên máy chủ miễn phí).",
+                "File quá lớn (tối đa 15 MB để tránh tràn RAM 512 MB trên Render Free).",
             )
             return
 

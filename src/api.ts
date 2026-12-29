@@ -135,22 +135,38 @@ export function updateSettings(
   });
 }
 
+export interface TestPayload {
+  provider?: AIProviderName;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+}
+
 export function testConnection(
-  provider?: AIProviderName
+  payload?: AIProviderName | TestPayload
 ): Promise<TestResponse> {
+  const body =
+    typeof payload === 'string'
+      ? { provider: payload }
+      : payload || {};
   return requestAPI<TestResponse>('settings/test', {
     method: 'POST',
-    body: JSON.stringify(provider ? { provider } : {}),
+    body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json' }
   });
 }
 
 export function listModels(
-  provider?: AIProviderName
+  payload?: AIProviderName | TestPayload
 ): Promise<ModelsResponse> {
+  const body =
+    typeof payload === 'string'
+      ? { provider: payload }
+      : payload || {};
   return requestAPI<ModelsResponse>('models', {
     method: 'POST',
-    body: JSON.stringify(provider ? { provider } : {}),
+    body: JSON.stringify(body),
     headers: { 'Content-Type': 'application/json' }
   });
 }
@@ -178,6 +194,7 @@ export function uploadDataFile(
 
 export interface SyncedChatResponse {
   notebook: string;
+  storage?: 'gist' | 'local';
   messages: Array<{
     kind: 'user' | 'assistant';
     text: string;
@@ -207,8 +224,20 @@ export function saveChatHistory(
     meta?: string;
   }>,
   history: ChatTurn[]
-): Promise<{ ok: boolean; count: number }> {
-  return requestAPI<{ ok: boolean; count: number }>('history', {
+): Promise<{
+  ok: boolean;
+  count: number;
+  storage?: 'gist' | 'local';
+  synced?: boolean;
+  sync_error?: string;
+}> {
+  return requestAPI<{
+    ok: boolean;
+    count: number;
+    storage?: 'gist' | 'local';
+    synced?: boolean;
+    sync_error?: string;
+  }>('history', {
     method: 'POST',
     body: JSON.stringify({
       notebook: notebookName || 'default',
@@ -249,18 +278,22 @@ export function restoreNotebookFile(
   });
 }
 
-export function sendChat(payload: {
-  mode: AIMode;
-  message: string;
-  notebook_context?: NotebookContext;
-  history: ChatTurn[];
-  language?: AILanguage;
-  speed_mode?: AISpeedMode;
-  images?: ChatImagePayload[];
-}): Promise<ChatResponse> {
+export function sendChat(
+  payload: {
+    mode: AIMode;
+    message: string;
+    notebook_context?: NotebookContext;
+    history: ChatTurn[];
+    language?: AILanguage;
+    speed_mode?: AISpeedMode;
+    images?: ChatImagePayload[];
+  },
+  signal?: AbortSignal
+): Promise<ChatResponse> {
   return requestAPI<ChatResponse>('chat', {
     method: 'POST',
     body: JSON.stringify(payload),
-    headers: { 'Content-Type': 'application/json' }
+    headers: { 'Content-Type': 'application/json' },
+    signal
   });
 }

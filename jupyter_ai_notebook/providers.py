@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -32,6 +33,36 @@ _SPEED_TO_THINKING_LEVEL = {
     "balanced": "low",
     "deep": "high",
 }
+
+# Lightweight in-memory circuit breaker so models hitting 429/404 are temporarily
+# skipped instead of wasting a round-trip on every single message.
+_MODEL_COOLDOWNS: dict[str, float] = {}
+_COOLDOWN_SECONDS = {
+    404: 3600.0,  # retired model
+    429: 300.0,   # quota/rate limit
+    503: 45.0,    # high-demand spike
+}
+
+
+def reset_model_cooldowns() -> None:
+    _MODEL_COOLDOWNS.clear()
+
+
+def _is_model_cooling_down(model_name: str, now: float | None = None) -> bool:
+    ts = _MODEL_COOLDOWNS.get(model_name)
+    if ts is None:
+        return False
+    cur = time.monotonic() if now is None else now
+    if cur >= ts:
+        _MODEL_COOLDOWNS.pop(model_name, None)
+        return False
+    return True
+
+
+def _mark_model_cooldown(model_name: str, status_code: int) -> None:
+    ttl = _COOLDOWN_SECONDS.get(status_code)
+    if ttl:
+        _MODEL_COOLDOWNS[model_name] = time.monotonic() + ttl
 
 
 class ProviderError(Exception):
@@ -337,11 +368,15 @@ async def generate_reply(
     fallback_from = ""
 
     if provider == "gemini":
-        candidates = [profile.model]
+        ordered = [profile.model]
         if allow_fallback:
             for fb in GEMINI_FALLBACK_MODELS:
-                if fb not in candidates:
-                    candidates.append(fb)
+                if fb not in ordered:
+                    ordered.append(fb)
+
+        # Prefer models not currently cooling down; if all are cooling down, try them all
+        healthy = [m for m in ordered if not _is_model_cooling_down(m)]
+        candidates = healthy if (allow_fallback and healthy) else ordered
 
         last_error: ProviderError | None = None
         reply = ""
@@ -355,16 +390,18 @@ async def generate_reply(
                     language,
                     http_fetch,
                     model_override=candidate,
-                    timeout=20.0 if idx == 0 else 15.0,
+                    timeout=18.0 if idx == 0 else 12.0,
                     speed_mode=speed_mode,
                     images=images,
                 )
                 used_model = candidate
-                if idx > 0:
+                if candidate != profile.model:
                     fallback_from = profile.model
                 break
             except ProviderError as exc:
                 last_error = exc
+                if allow_fallback and exc.status_code in _COOLDOWN_SECONDS:
+                    _mark_model_cooldown(candidate, exc.status_code)
                 # Stop immediately on auth/config errors (400, 401, 403)
                 if exc.status_code not in _RETRYABLE_STATUS_CODES:
                     raise

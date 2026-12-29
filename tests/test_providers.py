@@ -228,6 +228,43 @@ def test_gemini_and_openai_send_images() -> None:
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+def test_gemini_circuit_breaker_skips_429_model() -> None:
+    from jupyter_ai_notebook.providers import reset_model_cooldowns
+
+    reset_model_cooldowns()
+    calls: list[str] = []
+
+    async def fake_fetch(url, method, headers, body, timeout):
+        calls.append(url)
+        if "gemini-4-hydrogen" in url:
+            return HttpResult(status_code=429, body='{"error":{"message":"quota exceeded"}}')
+        return HttpResult(
+            status_code=200,
+            body=json.dumps(
+                {"candidates": [{"content": {"parts": [{"text": "OK!"}]}}]}
+            ),
+        )
+
+    profile = ProviderProfile(
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model="gemini-4-hydrogen",
+        session_api_key="AIzaSECRET123456",
+    )
+    try:
+        r1 = asyncio.run(generate_reply("gemini", profile, "sys", "1", [], "vi", fake_fetch))
+        assert r1["model"] == "gemini-3.5-flash-lite"
+        assert len(calls) == 2
+
+        calls.clear()
+        r2 = asyncio.run(generate_reply("gemini", profile, "sys", "2", [], "vi", fake_fetch))
+        assert r2["model"] == "gemini-3.5-flash-lite"
+        assert r2["fallback_from"] == "gemini-4-hydrogen"
+        # Should skip the cooling-down 429 model directly!
+        assert len(calls) == 1
+    finally:
+        reset_model_cooldowns()
+
+
 def test_list_models_for_openai_compatible() -> None:
     async def fake_fetch(url, method, headers, body, timeout):
         return HttpResult(

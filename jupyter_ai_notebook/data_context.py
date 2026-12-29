@@ -99,7 +99,7 @@ MAX_PREVIEWED_FILES = 3
 MAX_PREVIEW_ROWS = 3
 MAX_PREVIEW_COLS = 25
 MAX_CELL_CHARS = 50
-MAX_WORKSPACE_CHARS = 3_000
+MAX_WORKSPACE_CHARS = 4_500
 
 
 def _format_size(size_bytes: int) -> str:
@@ -218,8 +218,8 @@ def _preview_xlsx(path: Path) -> str:
 def _preview_text(path: Path) -> str:
     try:
         with path.open("r", encoding="utf-8", errors="replace") as f:
-            snippet = f.read(800).strip().replace("\r\n", "\n")
-        return f"preview: {_clip(snippet, 420)}" if snippet else "(empty file)"
+            snippet = f.read(1600).strip().replace("\r\n", "\n")
+        return f"preview: {_clip(snippet, 900)}" if snippet else "(empty file)"
     except OSError:
         return "(unreadable)"
 
@@ -234,7 +234,7 @@ def _preview_docx(path: Path) -> str:
         root = ET.fromstring(xml_bytes)
         texts = [el.text for el in root.iter() if el.tag.endswith("}t") and el.text]
         combined = " ".join(texts).strip()
-        return f"docx text preview: {_clip(combined, 450)}" if combined else "(empty docx)"
+        return f"docx text preview: {_clip(combined, 900)}" if combined else "(empty docx)"
     except Exception as exc:
         return f"(failed to preview docx: {_clip(exc, 80)})"
 
@@ -248,13 +248,13 @@ def _preview_pdf(path: Path) -> str:
         reader = PdfReader(str(path))
         num_pages = len(reader.pages)
         excerpt = ""
-        for page in reader.pages[:2]:
+        for page in reader.pages[:4]:
             excerpt += " " + (page.extract_text() or "")
-            if len(excerpt) >= 450:
+            if len(excerpt) >= 950:
                 break
         excerpt = excerpt.strip()
         if excerpt:
-            return f"pdf ({num_pages} page(s)) preview: {_clip(excerpt, 450)}"
+            return f"pdf ({num_pages} page(s)) preview: {_clip(excerpt, 900)}"
         return f"pdf ({num_pages} page(s), no extractable text — may be scanned image)"
     except Exception as exc:
         return f"(failed to preview pdf: {_clip(exc, 80)})"
@@ -306,8 +306,13 @@ def _preview_file(path: Path) -> str:
         return _preview_zip(path)
     if ext in TEXT_PREVIEW_EXTS:
         return _preview_text(path)
+    if ext == ".xls":
+        return "(legacy Excel .xls uploaded — install xlrd or save as .xlsx for best compatibility)"
     if ext in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}:
-        return f"(image file {ext} in same folder — load with PIL.Image.open or matplotlib.image.imread)"
+        return (
+            f"(image file {ext} saved in same folder — note: AI cannot see pixels unless pasted "
+            "via Ctrl+V in chat; in Python load with PIL.Image.open or matplotlib.image.imread)"
+        )
     return ""
 
 

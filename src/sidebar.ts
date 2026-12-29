@@ -43,9 +43,30 @@ interface MessageRecord {
 
 const STORAGE_PREFIX = 'jain_chat_v1::';
 const GLOBAL_CHAT_KEY = '__global__';
+const SPEED_STORAGE_KEY = 'jain_speed_mode_v1';
 const MAX_STORED_MESSAGES = 120;
 const MAX_STORED_HISTORY = 24;
 const MAX_PENDING_IMAGES = 3;
+
+function copyTextSafe(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    });
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  ta.remove();
+  return Promise.resolve();
+}
 
 function readAndResizeImage(file: File): Promise<PendingImage> {
   return new Promise((resolve, reject) => {
@@ -103,6 +124,8 @@ export class AISidebar {
   private _history: ChatTurn[] = [];
   private _messages: MessageRecord[] = [];
   private _pendingImages: PendingImage[] = [];
+  private _abortController: AbortController | null = null;
+  private _syncInitialized = false;
   private _callbacks: SidebarCallbacks;
 
   private _userBadge!: HTMLSpanElement;
@@ -128,10 +151,21 @@ export class AISidebar {
     this.node = document.createElement('aside');
     this.node.className = 'jain-drawer jain-drawer--closed';
     this.node.setAttribute('aria-label', 'AI Assistant');
+    try {
+      const savedSpeed = window.localStorage?.getItem(SPEED_STORAGE_KEY);
+      if (
+        savedSpeed === 'fast' ||
+        savedSpeed === 'balanced' ||
+        savedSpeed === 'deep'
+      ) {
+        this._speedMode = savedSpeed;
+      }
+    } catch {
+      /* ignore */
+    }
     this._build();
     this._loadChat();
     this._renderMessages();
-    void this._syncChatFromServer(GLOBAL_CHAT_KEY);
   }
 
   get isOpen(): boolean {
@@ -140,7 +174,19 @@ export class AISidebar {
 
   setSettings(settings: AISettingsPublic): void {
     this._settings = settings;
-    if (settings.speed_mode) {
+    const savedSpeed = (() => {
+      try {
+        return window.localStorage?.getItem(SPEED_STORAGE_KEY);
+      } catch {
+        return null;
+      }
+    })();
+    if (
+      savedSpeed !== 'fast' &&
+      savedSpeed !== 'balanced' &&
+      savedSpeed !== 'deep' &&
+      settings.speed_mode
+    ) {
       this._speedMode = settings.speed_mode;
       this._speedSelect.value = settings.speed_mode;
     }
@@ -155,7 +201,8 @@ export class AISidebar {
       this._userBadge.style.display = 'none';
       this._logoutBtn.style.display = 'none';
     }
-    if (userChanged) {
+    if (userChanged || !this._syncInitialized) {
+      this._syncInitialized = true;
       this._loadChat();
       this._renderMessages();
       void this._syncChatFromServer(GLOBAL_CHAT_KEY);
@@ -220,11 +267,16 @@ export class AISidebar {
       }))
       .slice(-MAX_STORED_MESSAGES);
     try {
-      await saveChatHistory(
+      const res = await saveChatHistory(
         notebookKey,
         persistableMessages,
         this._history.slice(-MAX_STORED_HISTORY)
       );
+      if (res.storage === 'gist' && res.synced === false) {
+        this._statusBadge.title = `⚠ Đồng bộ Gist lỗi: ${res.sync_error || 'kiểm tra CHAT_GIST_TOKEN / CHAT_GIST_ID'}`;
+      } else if (res.storage === 'gist' && res.synced) {
+        this._statusBadge.title = '☁ Đã đồng bộ lịch sử chat lên GitHub Secret Gist';
+      }
     } catch {
       /* Ignore transient sync failures */
     }
@@ -462,6 +514,11 @@ export class AISidebar {
     this._speedSelect.value = this._speedMode;
     this._speedSelect.addEventListener('change', () => {
       this._speedMode = this._speedSelect.value as AISpeedMode;
+      try {
+        window.localStorage?.setItem(SPEED_STORAGE_KEY, this._speedMode);
+      } catch {
+        /* ignore */
+      }
     });
     scopeWrap.append(this._scopeSelect, this._speedSelect);
 
@@ -607,6 +664,10 @@ export class AISidebar {
     this._sendBtn.className = 'jain-btn jain-btn--primary';
     this._sendBtn.textContent = 'Gửi';
     this._sendBtn.addEventListener('click', () => {
+      if (this._busy && this._abortController) {
+        this._abortController.abort();
+        return;
+      }
       void this._submitFromTextarea();
     });
     footer.append(leftActions, this._sendBtn);
@@ -776,20 +837,24 @@ export class AISidebar {
       imagePreviews: attached.map(a => a.previewUrl)
     });
     this._busy = true;
-    this._sendBtn.disabled = true;
-    this._sendBtn.textContent = 'Đang nghĩ...';
+    this._abortController = new AbortController();
+    this._sendBtn.disabled = false;
+    this._sendBtn.textContent = 'Dừng';
     this._renderMessages();
 
     try {
-      const res = await sendChat({
-        mode,
-        message: effectiveMsg,
-        notebook_context: context,
-        history: this._history.slice(-10),
-        language: this._settings?.language,
-        speed_mode: this._speedMode,
-        images: attached.map(({ mime_type, data }) => ({ mime_type, data }))
-      });
+      const res = await sendChat(
+        {
+          mode,
+          message: effectiveMsg,
+          notebook_context: context,
+          history: this._history.slice(-20),
+          language: this._settings?.language,
+          speed_mode: this._speedMode,
+          images: attached.map(({ mime_type, data }) => ({ mime_type, data }))
+        },
+        this._abortController.signal
+      );
 
       this._history.push({ role: 'user', content: displayText });
       this._history.push({ role: 'assistant', content: res.reply });
@@ -804,12 +869,20 @@ export class AISidebar {
       });
       this._saveChat();
     } catch (err) {
-      this._messages.push({
-        kind: 'error',
-        text: err instanceof Error ? err.message : String(err)
-      });
+      if (err instanceof Error && err.name === 'AbortError') {
+        this._messages.push({
+          kind: 'error',
+          text: 'Đã dừng yêu cầu đang chờ.'
+        });
+      } else {
+        this._messages.push({
+          kind: 'error',
+          text: err instanceof Error ? err.message : String(err)
+        });
+      }
     } finally {
       this._busy = false;
+      this._abortController = null;
       this._sendBtn.disabled = false;
       this._sendBtn.textContent = 'Gửi';
       this._renderMessages();
@@ -860,23 +933,12 @@ export class AISidebar {
         const codeText = codeEl?.textContent ?? '';
         if (copyBtn) {
           copyBtn.addEventListener('click', () => {
-            const finish = () => {
+            void copyTextSafe(codeText).then(() => {
               copyBtn.textContent = 'Đã chép ✓';
               setTimeout(() => {
                 copyBtn.textContent = 'Sao chép';
               }, 1400);
-            };
-            if (navigator.clipboard?.writeText) {
-              void navigator.clipboard.writeText(codeText).then(finish);
-            } else {
-              const ta = document.createElement('textarea');
-              ta.value = codeText;
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand('copy');
-              ta.remove();
-              finish();
-            }
+            });
           });
         }
         if (insertBtn) {
@@ -959,6 +1021,17 @@ export class AISidebar {
         applyBtn.className = 'jain-btn jain-btn--primary';
         applyBtn.textContent = 'Áp dụng vào cell';
         applyBtn.addEventListener('click', () => {
+          const liveNow = this._callbacks.getActiveCellSource();
+          if (
+            msg.originalCodeSnapshot !== undefined &&
+            liveNow !== msg.originalCodeSnapshot &&
+            liveNow.trim() !== '' &&
+            !window.confirm(
+              'Cell hiện tại đã thay đổi kể từ lúc hỏi AI. Bạn có chắc muốn ghi đè không?'
+            )
+          ) {
+            return;
+          }
           this._callbacks.applyToActiveCell(code);
         });
 
@@ -975,7 +1048,7 @@ export class AISidebar {
         copyBtn.className = 'jain-btn';
         copyBtn.textContent = 'Sao chép';
         copyBtn.addEventListener('click', () => {
-          void navigator.clipboard?.writeText(code).then(() => {
+          void copyTextSafe(code).then(() => {
             copyBtn.textContent = 'Đã chép ✓';
             setTimeout(() => {
               copyBtn.textContent = 'Sao chép';

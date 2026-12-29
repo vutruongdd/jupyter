@@ -246,6 +246,12 @@
   color: var(--jp-ui-font-color0, #111111);
 }
 
+.jain-md-link {
+  color: var(--jp-brand-color1, #1976d2);
+  text-decoration: underline;
+  font-weight: 500;
+}
+
 .jain-code-block {
   margin: 6px 0;
   border: 1px solid var(--jp-border-color1, #cfcfcf);

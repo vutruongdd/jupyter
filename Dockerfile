@@ -34,6 +34,7 @@ RUN pip install --upgrade pip setuptools wheel && \
       wordcloud \
       statsmodels \
       openpyxl \
+      xlrd \
       pypdf
 
 # Copy Python package + prebuilt labextension (zero Node.js needed in container)

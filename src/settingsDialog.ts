@@ -257,8 +257,12 @@ class SettingsFormWidget extends Widget {
       chip.title = m.id;
       chip.addEventListener('click', () => {
         this._modelInput.value = m.id;
+        // Only prefill OpenRouter URL when Base URL is still default local Ollama or empty
         if (this._selectedProvider === 'openai_compatible') {
-          this._baseUrlInput.value = 'https://openrouter.ai/api/v1';
+          const curUrl = this._baseUrlInput.value.trim();
+          if (!curUrl || curUrl.includes('localhost:11434')) {
+            this._baseUrlInput.value = 'https://openrouter.ai/api/v1';
+          }
         }
       });
       this._modelChipsRow.appendChild(chip);
@@ -294,22 +298,14 @@ class SettingsFormWidget extends Widget {
     }
   }
 
-  private async _saveCurrentValues(): Promise<AISettingsPublic> {
-    const updated = await updateSettings({
-      active_provider: this._selectedProvider,
-      language: this._language,
-      persist: this._persistCheckbox.checked,
+  private _ephemeralPayload() {
+    return {
       provider: this._selectedProvider,
       base_url: this._baseUrlInput.value.trim(),
       model: this._modelInput.value.trim(),
       api_key: this._apiKeyInput.value.trim() || undefined,
       clear_api_key: this._clearKeyPending || undefined
-    });
-    this._state = updated;
-    this._clearKeyPending = false;
-    this._apiKeyInput.value = '';
-    this._syncProfileFields();
-    return updated;
+    };
   }
 
   private async _handleLoadModels(btn: HTMLButtonElement): Promise<void> {
@@ -317,8 +313,7 @@ class SettingsFormWidget extends Widget {
     this._testStatus.className = 'jain-test-status';
     this._testStatus.textContent = 'Đang tải danh sách model...';
     try {
-      await this._saveCurrentValues();
-      const res = await listModels(this._selectedProvider);
+      const res = await listModels(this._ephemeralPayload());
       this._modelList.innerHTML = '';
       for (const m of res.models) {
         const opt = document.createElement('option');
@@ -326,7 +321,7 @@ class SettingsFormWidget extends Widget {
         this._modelList.appendChild(opt);
       }
       this._testStatus.className = 'jain-test-status jain-test-status--ok';
-      this._testStatus.textContent = `Đã tải ${res.models.length} model. Bấm vào ô Model để chọn.`;
+      this._testStatus.textContent = `Đã tải ${res.models.length} model (chưa lưu — bấm Lưu cài đặt để áp dụng).`;
     } catch (err) {
       this._testStatus.className = 'jain-test-status jain-test-status--err';
       this._testStatus.textContent =
@@ -341,10 +336,9 @@ class SettingsFormWidget extends Widget {
     this._testStatus.className = 'jain-test-status';
     this._testStatus.textContent = 'Đang kiểm tra kết nối...';
     try {
-      await this._saveCurrentValues();
-      const res = await testConnection(this._selectedProvider);
+      const res = await testConnection(this._ephemeralPayload());
       this._testStatus.className = 'jain-test-status jain-test-status--ok';
-      this._testStatus.textContent = `Kết nối thành công! (${res.provider} / ${res.model})`;
+      this._testStatus.textContent = `Kết nối thành công! (${res.provider} / ${res.model}) — bấm Lưu cài đặt để giữ.`;
     } catch (err) {
       this._testStatus.className = 'jain-test-status jain-test-status--err';
       this._testStatus.textContent =

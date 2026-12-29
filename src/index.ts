@@ -53,8 +53,18 @@ function stripHeavyOutputsForBackup(nb: any): string {
   return JSON.stringify(cloned);
 }
 
-function listBrowserBackups(): Array<{ path: string; savedAt: string; content: string }> {
-  const items: Array<{ path: string; savedAt: string; content: string }> = [];
+function listBrowserBackups(): Array<{
+  path: string;
+  savedAt: string;
+  savedAtMs: number;
+  content: string;
+}> {
+  const items: Array<{
+    path: string;
+    savedAt: string;
+    savedAtMs: number;
+    content: string;
+  }> = [];
   try {
     for (let i = 0; i < window.localStorage.length; i++) {
       const k = window.localStorage.key(i);
@@ -70,6 +80,7 @@ function listBrowserBackups(): Array<{ path: string; savedAt: string; content: s
         items.push({
           path: String(parsed.path),
           savedAt: String(parsed.savedAt || ''),
+          savedAtMs: Number(parsed.savedAtMs || 0),
           content: String(parsed.content)
         });
       }
@@ -77,8 +88,15 @@ function listBrowserBackups(): Array<{ path: string; savedAt: string; content: s
   } catch {
     /* ignore */
   }
-  items.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  items.sort((a, b) => b.savedAtMs - a.savedAtMs || b.savedAt.localeCompare(a.savedAt));
   return items;
+}
+
+function encodeNotebookPath(relPath: string): string {
+  return relPath
+    .split('/')
+    .map(seg => encodeURIComponent(seg))
+    .join('/');
 }
 import { openSettingsDialog } from './settingsDialog';
 import { AISidebar } from './sidebar';
@@ -340,10 +358,10 @@ const plugin: JupyterFrontEndPlugin<void> = {
               /* ignore secondary failure */
             }
           }
-          const openUrl = `/notebooks/${encodeURIComponent(res.path)}`;
+          const openUrl = `/notebooks/${encodeNotebookPath(res.path)}`;
           return {
             ok: true,
-            message: `✅ Đã khôi phục **${count} file notebook** từ bộ nhớ trình duyệt (mới nhất: **\`${res.path}\`** lúc ${latest.savedAt}).\n\nBấm [mở lại \`${res.path}\`](${openUrl}) hoặc quay về \`/tree\` để xem lại bài làm!`,
+            message: `✅ Đã khôi phục **${count} file notebook** từ bộ nhớ trình duyệt (mới nhất: **\`${res.path}\`** lúc ${latest.savedAt}).\n\nBấm [mở lại ${res.path}](${openUrl}) hoặc quay về \`/tree\` để xem lại bài làm!`,
             openUrl
           };
         }
@@ -425,15 +443,17 @@ const plugin: JupyterFrontEndPlugin<void> = {
         }
         try {
           const compact = stripHeavyOutputsForBackup(model.toJSON());
-          const savedAt = new Date().toLocaleTimeString('vi-VN', {
+          const savedAtMs = Date.now();
+          const savedAt = new Date(savedAtMs).toLocaleString('vi-VN', {
             hour: '2-digit',
             minute: '2-digit',
-            second: '2-digit'
+            day: '2-digit',
+            month: '2-digit'
           });
           if (compact.length <= MAX_LOCAL_NB_BYTES) {
             window.localStorage?.setItem(
               `${NB_BACKUP_PREFIX}${path}`,
-              JSON.stringify({ path, savedAt, content: compact })
+              JSON.stringify({ path, savedAt, savedAtMs, content: compact })
             );
           }
           void backupNotebookCloud(path, compact).catch(() => {

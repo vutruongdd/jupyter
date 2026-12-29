@@ -45,6 +45,14 @@ def test_build_prompts_respect_mode_and_language() -> None:
     assert "sửa" in user_default.lower()
 
 
+def test_normalize_history_keeps_up_to_24_turns() -> None:
+    raw = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(30)]
+    cleaned = normalize_history(raw)
+    assert len(cleaned) == 24
+    assert cleaned[0]["content"] == "m6"
+    assert cleaned[-1]["content"] == "m29"
+
+
 def test_normalize_history_filters_invalid_entries() -> None:
     raw = [
         {"role": "system", "content": "hack"},

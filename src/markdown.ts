@@ -29,6 +29,11 @@ function formatTextBlock(raw: string): string {
 
 function formatInlineText(raw: string): string {
   let s = escapeHtml(raw);
+  // Safe markdown links: allow only relative (/...) or http(s) URLs
+  s = s.replace(
+    /\[([^\]]+)\]\(((\/|https?:\/\/)[^)\s]+)\)/g,
+    '<a href="$2" class="jain-md-link">$1</a>'
+  );
   // Inline code
   s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
   // Bold

@@ -253,3 +253,38 @@ class TestAIHandlers(testing.AsyncHTTPTestCase):
         assert cleared.code == 200
         after = json.loads(self.fetch("/jupyter-ai-notebook/history?notebook=welcome.ipynb").body)
         assert after["messages"] == []
+
+    def test_restore_notebook_and_block_traversal(self) -> None:
+        headers = self._xsrf_headers()
+        nb_json = json.dumps({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5})
+        ok = self.fetch(
+            "/jupyter-ai-notebook/restore",
+            method="POST",
+            body=json.dumps({"path": "lab1/bai1.ipynb", "content": nb_json}),
+            headers=headers,
+        )
+        assert ok.code == 200
+        assert (Path(self._tmpdir.name) / "lab1" / "bai1.ipynb").is_file()
+
+        bad = self.fetch(
+            "/jupyter-ai-notebook/restore",
+            method="POST",
+            body=json.dumps({"path": "../evil.ipynb", "content": nb_json}),
+            headers=headers,
+        )
+        assert bad.code == 400
+
+    def test_settings_test_does_not_overwrite_saved_model(self) -> None:
+        headers = self._xsrf_headers()
+        before = json.loads(self.fetch("/jupyter-ai-notebook/settings").body)
+        assert before["profiles"]["gemini"]["model"] == "gemini-3.8-flash"
+
+        resp = self.fetch(
+            "/jupyter-ai-notebook/settings/test",
+            method="POST",
+            body=json.dumps({"provider": "gemini", "model": "gemini-3.5-flash-lite"}),
+            headers=headers,
+        )
+        assert resp.code == 200
+        after = json.loads(self.fetch("/jupyter-ai-notebook/settings").body)
+        assert after["profiles"]["gemini"]["model"] == "gemini-3.8-flash"

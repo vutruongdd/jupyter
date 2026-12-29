@@ -8,7 +8,7 @@ from typing import Any
 VALID_MODES = ("chat", "generate", "explain", "fix", "refactor")
 MAX_CONTEXT_CHARS = 16_000
 MAX_CELL_OUTPUT_CHARS = 2_000
-MAX_HISTORY_MESSAGES = 12
+MAX_HISTORY_MESSAGES = 24
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 _DATA_URI_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
