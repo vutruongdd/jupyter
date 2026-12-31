@@ -4,29 +4,51 @@
 .jain-toolbar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--jp-border-color1, #bdbdbd);
-  background: var(--jp-layout-color1, #ffffff);
-  color: var(--jp-ui-font-color1, #212121);
-  font-size: 12px;
-  font-weight: 500;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
   cursor: pointer;
-  line-height: 20px;
   margin-left: 4px;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease;
 }
 
 .jain-toolbar-btn:hover {
-  background: var(--jp-layout-color2, #f5f5f5);
-  border-color: var(--jp-brand-color1, #1976d2);
+  background: var(--jp-layout-color2, rgba(0, 0, 0, 0.06));
+}
+
+.jain-toolbar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #111111;
+  display: block;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.jain-toolbar-btn:hover .jain-toolbar-dot {
+  transform: scale(1.15);
 }
 
 .jain-toolbar-btn--active {
-  background: var(--jp-brand-color1, #1976d2);
-  color: #ffffff;
-  border-color: var(--jp-brand-color1, #1976d2);
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.jain-toolbar-btn--active .jain-toolbar-dot {
+  background: #000000;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.2);
+}
+
+[data-jp-theme-light="false"] .jain-toolbar-dot {
+  background: #e0e0e0;
+}
+
+[data-jp-theme-light="false"] .jain-toolbar-btn--active .jain-toolbar-dot {
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
 }
 
 /* Inline Fix with AI button shown only beneath traceback outputs */

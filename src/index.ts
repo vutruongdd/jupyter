@@ -421,8 +421,12 @@ const plugin: JupyterFrontEndPlugin<void> = {
       if (sidebar.isOpen) {
         btn.classList.add('jain-toolbar-btn--active');
       }
-      btn.title = 'Mở / đóng AI Assistant (Alt+A)';
-      btn.textContent = '✨ AI';
+      btn.title = 'Toggle panel (Alt+A)';
+      btn.setAttribute('aria-label', 'Toggle AI Assistant');
+      btn.textContent = '';
+      const dot = document.createElement('span');
+      dot.className = 'jain-toolbar-dot';
+      btn.appendChild(dot);
       btn.addEventListener('click', () => sidebar.toggle());
       toolbarButtons.add(btn);
 
